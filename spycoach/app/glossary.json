@@ -1,0 +1,237 @@
+[
+ {
+  "id": "circle-strafe",
+  "term": "circle strafe (stab)",
+  "src": "tutorial",
+  "part": "1",
+  "def": "Strafe in ONE direction around a player who strafes at you, never changing direction (except for walls or leading), and stab him from the side/back when his own strafing carries him into your reach. It works because of adjusting.",
+  "measured": "Spy holds one strafe key >= 0.9 s with little W and no reversal before the swing (stab type 'circle')."
+ },
+ {
+  "id": "level",
+  "term": "level",
+  "src": "tutorial",
+  "part": "5",
+  "def": "A habit: how a player moves when someone comes for him. Subconscious unless he thinks about it. Each level has a prescribed stab. A player normally keeps one level, level 3 may be paired with another (3/1, 3/4), and it can change with class or weapon.",
+  "measured": "Read from the engaged windows only (see 'engaged'); family shares per player and class."
+ },
+ {
+  "id": "level-0",
+  "term": "level 0 (W/S only)",
+  "src": "tutorial",
+  "part": "3/5",
+  "def": "Runs at you with W and backs up with S; no strafe key. Stab: well-timed (shallow) matador that can extend into a backpedal stab. Standing players are handled the same way.",
+  "measured": "Strafe key held < 25 % of the window, or standing still >= 60 %."
+ },
+ {
+  "id": "level-1",
+  "term": "level 1 (strafing towards)",
+  "src": "tutorial",
+  "part": "1",
+  "def": "W + strafe towards you, cutting the turn. Matadors do not work on a consistent strafer. Stab: circle strafe (outside), leading; against players who turn the strafe: inside stab. How the app reads it: when the enemy strafes, he strafes the SAME world direction (mirrors him), so he keeps him in front.",
+  "measured": "Strafing and closing on the spy at more than 60 u/s."
+ },
+ {
+  "id": "level-3",
+  "term": "level 3 (juking between two spots)",
+  "src": "tutorial",
+  "part": "2",
+  "def": "Strafes between two spots to be harder to hit (juking). Not a level of its own but a habit that is ALWAYS on top of a base level, written 3/1 (keeps you in front, like level 1) or 3/4 (goes around you once you are close, like level 4). Stab: run to the free spot and catch him there (the level 3 stab); if he jukes too fast to predict, glue. Shown alone as 'level 3' only when no base level is visible yet. How the app reads it: he changes direction at least twice in 1.5 s without the enemy having changed direction just before (his own rhythm, not an answer).",
+  "measured": "At least 3 strafe reversals in the window while the distance stays roughly constant (|closing speed| < 50 u/s); 6 or more = juking."
+ },
+ {
+  "id": "level-4",
+  "term": "level 4 (goes around you)",
+  "src": "tutorial",
+  "part": "3",
+  "def": "Goes around you in the same direction you circle, is most comfortable behind you, and lets you pass instead of strafing into you. Often strafes towards you for a moment first. Stab: the level 4 stab (forwards, then backwards). How the app reads it: when the enemy strafes, he strafes the OPPOSITE world direction, so they rotate around each other and he lets the enemy reach his side or back.",
+  "measured": "Strafing and moving away from the spy at more than 60 u/s."
+ },
+ {
+  "id": "level-4-1",
+  "term": "level 4.1",
+  "src": "tutorial",
+  "part": "4",
+  "def": "Goes around you like a level 4 and then backs off before you can stab; attacks from the side; can juke forwards and backwards (figure 8s). Stab: glue (go in on his back-up strafes). How the app reads it: goes around (opposite direction to the enemy's strafe), then moves away at more than 120 u/s.",
+  "measured": "Closing in the first half of the window, backing off in the second."
+ },
+ {
+  "id": "level-4-2-3",
+  "term": "levels 4.2 / 4.3",
+  "src": "tutorial",
+  "part": "4",
+  "def": "4.2 goes around you and keeps widening the circle until he only moves sideways; it boxes you into his wide corner (top hat: an open 4.3 seen from another point of the corner). Stab: cut him off early, let him take his wide corner and cut inside it, no backpedal. 4.3 cuts corners and pursues: while you take it wide, he makes a tight turn on the inside of your curve (top hat's open 4.3 tell; also at real corners). Stab: the .3 stab, let him cut your corner, then forwards-backwards just past it on its inside.",
+  "measured": "4.2: a level-4 window in which he moves outward at >= 70 u/s while going around, never comes closer than 70 u and the distance grows (a fight is 4.2 when >= 30 % of its level-4 windows are). 4.3: a cut = his heading turns >= 50 deg in 0.36 s at >= 150 u/s while yours turns the same way over a curve at least twice as wide (>= 80 u radius), he is on the inside of it, comes in, and does not break away after; a player is 4.3 when his cuts per minute of fighting are in the top 20 % of his class (spies ~3.9/min, other classes ~1.3/min) and he has >= 3. No ground truth: only the user's open-4.3 example (Avocado / Nota Gressive), who sits right at the spy cut-off."
+ },
+ {
+  "id": "adjusting",
+  "term": "adjusting",
+  "src": "tutorial",
+  "part": "1",
+  "def": "A strafing player keeps his view on you, so his mouse moves in an arc: he flicks onto you and away again. Happens at least twice: when he spots you, and when you get very close (the crucial point of a circle strafe: who gets behind whom).",
+  "measured": "His view moves >= 25 deg further off the spy during the last 0.5 s before the swing (the close-range look-away)."
+ },
+ {
+  "id": "matador",
+  "term": "matador",
+  "src": "tutorial",
+  "part": "1",
+  "def": "Run at a player and strafe/reverse so that he follows and passes into your back. Works on players who do not strafe; fails on consistent strafers because a strafing player cuts the turn and aims with the strafe key.",
+  "measured": "Spy reverses his strafe key within 0.7 s before the swing."
+ },
+ {
+  "id": "glue",
+  "term": "glue stab",
+  "src": "tutorial",
+  "part": "4",
+  "def": "Run at his middle instead of a side, copy his left/right crossings with shallow wiggles, stay pressed against him so he cannot turn, then turn and stab. Beats level 4.1 and juking.",
+  "measured": "Spy mostly W, within 80 u for >= 0.5 s before the swing."
+ },
+ {
+  "id": "backpedal",
+  "term": "backpedal stab",
+  "src": "tutorial",
+  "part": "1",
+  "def": "An extension of a failed circle strafe: both players pressed against each other, holding S + strafe, fighting to get further back. Also the stab against level 4 (let him get to your side, then go backwards).",
+  "measured": "Spy holds S for at least half of the last 0.24 s before the swing."
+ },
+ {
+  "id": "inside-stab",
+  "term": "inside stab",
+  "src": "tutorial",
+  "part": "1/3",
+  "def": "Against a player who can turn the strafe: do not take the wide circle; let him reach your side for a second and pull sideways/backwards into him with a split-second backpedal stab from the inside.",
+  "measured": "After his reset: spy within 60 u from just before the reset to the swing and holding S (compare: 'wide circle' = still >= 90 u away at the reset)."
+ },
+ {
+  "id": "turn-the-strafe",
+  "term": "turning the strafe (reset)",
+  "src": "tutorial",
+  "part": "1",
+  "def": "A level-1 player takes a step forward which allows a step backwards, resetting the stab angle and turning the strafe about 90 degrees. Such players end at walls; they cannot do it forever.",
+  "measured": "Victim holds S for >= 0.18 s after moving and his heading turns >= 60 deg (a reset)."
+ },
+ {
+  "id": "slalom",
+  "term": "slalom",
+  "src": "tutorial",
+  "part": "5",
+  "def": "Right after he gets behind you (he 'succeeds'), go for the stab from the other side. Works on every level because that moment forces everyone into the same movement.",
+  "measured": "His view crossed behind you within the last second; swing within 100 u."
+ },
+ {
+  "id": "leading",
+  "term": "leading",
+  "src": "tutorial",
+  "part": "1",
+  "def": "Strafe a little one way; he over-strafes to that side; reverse and take the side he opened. 'The single most important thing' - he reverses only after crossing you over.",
+  "measured": "Spy reversal followed by his strafe overshoot (not separately measured)."
+ },
+ {
+  "id": "crossing-over",
+  "term": "crossing over",
+  "src": "tutorial",
+  "part": "1",
+  "def": "The player who is further to the side than his opponent crosses him over: he changes his strafe direction only after crossing your line.",
+  "measured": "Not separately measured."
+ },
+ {
+  "id": "outstrafing",
+  "term": "outstrafing",
+  "src": "tutorial",
+  "part": "1",
+  "def": "Your orbit around him is faster than his view can turn, so you get behind him.",
+  "measured": "Not separately measured."
+ },
+ {
+  "id": "strafe-aiming",
+  "term": "strafe aiming / line of fire",
+  "src": "tutorial",
+  "part": "1",
+  "def": "A strafe key is part of the aiming: a strafing player needs less mouse movement to follow you, so he hardly 'adjusts in'. Strafing sideways at a distance forms a line of fire.",
+  "measured": "Not separately measured."
+ },
+ {
+  "id": "c2c",
+  "term": "C2C (counter to counter / corners)",
+  "src": "tutorial",
+  "part": "-",
+  "def": "Using corners to make a player back up into a backpedal stab. The transcript of this part is empty, so nothing is modelled.",
+  "measured": "NOT measured."
+ },
+ {
+  "id": "fight",
+  "term": "fight",
+  "src": "own",
+  "part": "-",
+  "def": "Engaged windows against the same enemy, gaps of at most 1 s, lasting at least 2 s. One fight never decides a level; the verdict counts fights that each showed one level (clear / likely / not sure yet by a Dirichlet confidence).",
+  "measured": "cstrafe/engage.py."
+ },
+ {
+  "id": "reach",
+  "term": "reach / hit window",
+  "src": "own",
+  "part": "-",
+  "def": "The knife connects only inside about 90 u centre to centre dead ahead (+-42 u sideways). The hit chance falls from 0.77 at 40-55 u to 0.10 at 120-150 u.",
+  "measured": "findings/V3 swing tables."
+ },
+ {
+  "id": "decoded-keys",
+  "term": "decoded vs real keys",
+  "src": "own",
+  "part": "-",
+  "def": "Real keys exist only for the recording player. Everyone else's keys are inferred from his movement (exact in 97 % of the cases where the choices are physically distinguishable, 65 % overall).",
+  "measured": "demo/decode_keys.py."
+ },
+ {
+  "id": "level-1-inside",
+  "term": "1 inside (level 1 who turns the strafe)",
+  "src": "tutorial",
+  "part": 5,
+  "measured": "A fight counts as 1 inside when it is mostly level 1 and he turned the strafe in at least a quarter of its level-1 windows (turning the strafe = holds S for >= 3 blocks after moving and his heading turns >= 60 deg). A player is labelled 1 inside when >= 40 % of his level-1 fights are.",
+  "def": "The special people of level 1: they strafe towards you and can turn the strafe. The outside circle strafe fails on them; the counter is the inside stab (or trapping them on a wall). Shown next to the level because it changes what you do."
+ },
+ {
+  "id": "trickstab",
+  "term": "trickstab / normal stab",
+  "src": "own",
+  "part": null,
+  "measured": "From the victim view direction relative to the attacker over the 1 s before the kill.",
+  "def": "A trickstab is a backstab on someone who was watching you: his view was within 60 deg of you on at least 40 % of the last second. A normal stab is one on someone who was not watching you."
+ },
+ {
+  "id": "level-3-1",
+  "term": "level 3/1",
+  "src": "discord",
+  "part": "",
+  "def": "Jukes between two spots while keeping you in front of him (the level 1 goal). His strafes edge out easily, so he can look like a level 4; tell by the goal of his movement. Stab: run to the free spot he leaves when he jukes, or catch him on level 1 (circle strafe)."
+ },
+ {
+  "id": "level-3-4",
+  "term": "level 3/4",
+  "src": "discord",
+  "part": "",
+  "def": "A level 4 who jukes until you get close, then goes around you like a normal level 4. NOT the same as 4.1. Rarely falls for the free-spot stab. Stab: a well-timed level 4 stab."
+ },
+ {
+  "id": "level-4-stab",
+  "term": "level 4 stab (forwards, then backwards)",
+  "src": "tutorial",
+  "part": "4",
+  "def": "Give him space to go around you, let him reach your side, then go backwards (and sideways with him). The purest form is backwards only, which works on very consistent level 4s; some need the forwards part first."
+ },
+ {
+  "id": "level-3-stab",
+  "term": "level 3 stab (the free spot)",
+  "src": "tutorial",
+  "part": "2",
+  "def": "Find his two spots. When close, run straight to the spot he is NOT on and intercept him when he comes back. Do not turn early. Fast strafers get one more strafe in: run to the spot he is already on."
+ },
+ {
+  "id": "multiple",
+  "term": "multiple (players list)",
+  "src": "own",
+  "part": "",
+  "def": "He switches between levels (for example level 1 against some players or weapons, level 4 against others). His page shows which, and how often."
+ }
+]

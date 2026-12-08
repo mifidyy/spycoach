@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SpyCoach</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header>
+  <div class="brand">SpyCoach</div>
+  <nav id="tabs">
+    <a href="#/library" data-tab="library">Library</a>
+    <a href="#/swipe" data-tab="swipe">Review clips</a>
+    <a href="#/account" data-tab="account">Scoreboard</a>
+    <a href="#/fight" data-tab="fight">Play against Claude</a>
+
+  </nav>
+  <details id="tabs2"><summary>More</summary><nav aria-label="Advanced study">
+    <a href="#/cstrafe" data-tab="cstrafe">Study</a>
+    <a href="#/ai" data-tab="ai">Bot</a>
+    <a href="#/glossary" data-tab="glossary">Glossary</a>
+    <a href="#/feedback" data-tab="feedback">Feedback</a>
+  </nav></details>
+  <div id="status"></div>
+</header>
+<a id="fightad" href="#/fight" hidden></a>
+<main>
+  <section id="library" class="tab"></section>
+  <section id="access" class="tab"></section>
+  <section id="viewer" class="tab"></section>
+  <section id="cstrafe" class="tab"></section>
+  <section id="ai" class="tab"></section>
+  <section id="glossary" class="tab"></section>
+<section class="tab" id="account"></section>
+<section class="tab" id="profile"></section>
+<section class="tab" id="feedback"></section>
+  <section class="tab" id="swipe"></section>
+  <section class="tab" id="fight"></section>
+</main>
+<script type="importmap">{"imports":{"three":"/jslib/three.module.js"}}</script>
+<script src="/static/common.js"></script>
+<script src="/static/demos.js"></script>
+<script src="/static/upload.js"></script>
+<script src="/static/coach.js"></script>
+<script src="/static/viewer.js"></script>
+<script src="/static/players.js"></script>
+<script src="/static/cstrafe.js"></script>
+<script src="/static/ai.js"></script>
+<script src="/static/glossary.js"></script>
+<script type="module" src="/static/viewer3d.js"></script>
+<script src="/static/feedback.js"></script>
+<script src="/static/swipe.js"></script>
+<script src="/static/fight.js"></script>
+<script src="/static/app.js"></script>
+</body></html>

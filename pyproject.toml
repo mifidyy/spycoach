@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spycoach"
+version = "0.1.0"
+description = "SpyCoach: a web app that reviews TF2 spy fights from demo files"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = [
+    "spycore",        # install the spycore checkout first (pip install -e ../spycore)
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "scipy>=1.12",
+    "scikit-learn>=1.4",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["spycoach*", "tools*"]
+
+[tool.setuptools.package-data]
+spycoach = ["app/*.html", "app/*.js", "app/*.css", "app/*.json", "app/jslib/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["spycoach/app", "tools"]

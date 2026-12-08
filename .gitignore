@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.numba_cache/
+.ipynb_checkpoints/
+
+# local settings and secrets
+.env
+.env.*
+*.env
+*.local
+*.sqlite
+*.sqlite-journal
+
+# data and generated outputs (they live in $TF2SPY_DATA, outside the repo)
+/data/
+/findings/
+*.dem
+*.npz
+*.npy
+*.pkl
+*.pt
+*.onnx
+*.csv.gz
+
+# editors / OS / agents
+.idea/
+.vscode/
+*.swp
+*.save
+*~
+.DS_Store
+.claude/
+CLAUDE.md
+AGENTS.md
+
+# extracted game assets (Valve property), rebuilt locally by python -m tools.extract_models
+spycoach/app/assets/
+# data served by the app, kept in $TF2SPY_DATA (bot network export, badge emoticons)
+spycoach/app/fight_net.json
+spycoach/app/fight_sample.json
+emoticons/
+# UI screenshots
+*.png
+!spycoach/app/*.png
+
+# item names read from the local TF2 install (Valve text): python -m tools.weapon_names
+spycoach/app/weapon_names.json

@@ -1,0 +1,10 @@
+# User unit: copy to ~/.config/systemd/user/ and adjust WorkingDirectory and the Python path to your checkout.
+[Unit]
+Description=Collect replies and ask occasional SpyCoach clip questions
+ConditionPathExists=%h/.config/spycoach/questions.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/tf2-spy/spycoach
+EnvironmentFile=%h/.config/spycoach/questions.env
+ExecStart=%h/Documents/tf2-spy/.venv/bin/python -m tools.review_questions

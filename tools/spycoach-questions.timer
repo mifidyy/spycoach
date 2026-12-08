@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync SpyCoach questions and Discord replies
+
+[Timer]
+OnStartupSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

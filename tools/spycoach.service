@@ -1,0 +1,30 @@
+# Example unit for a server install made by tools/deploy.sh. Replace /opt/spycoach and the user with your own.
+[Unit]
+Description=SpyCoach web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=spycoach
+WorkingDirectory=/opt/spycoach/spycoach
+Environment=TF2SPY_DATA=/opt/spycoach/data
+Environment=SPYCOACH_MAX_UPLOAD_MB=400
+# reviewer sign-in (without these it is off, and nobody becomes admin)
+Environment=DISCORD_CLIENT_ID=
+Environment=SPYCOACH_ADMIN_DISCORD_ID=
+Environment=NUMBA_CACHE_DIR=/opt/spycoach/data/demo/.numba_cache
+Environment=MPLCONFIGDIR=/opt/spycoach/data/demo/.mpl
+ExecStart=/opt/spycoach/.venv/bin/python -m spycoach serve --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+# hardening: it only writes its own data (uploads, parsed demos, caches)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/spycoach/data/demo /opt/spycoach/spycoach/spycoach/app/assets
+MemoryMax=8G
+
+[Install]
+WantedBy=multi-user.target
