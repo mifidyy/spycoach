@@ -1,7 +1,9 @@
-"""defindex -> English item name (items_game.txt + resource/tf_english.txt, read-only) -> spycoach/app/weapon_names.json (shipped with the app: the server has no game files).
+"""defindex -> English item name (items_game.txt + resource/tf_english.txt, read-only) -> spycoach/app/weapon_names.json
+(shipped with the app: the server has no game files).
 usage: .venv/bin/python -m tools.weapon_names"""
+
 import json, os, re
-from tools import items as IT
+from tools import items
 from tools.vpk import TF
 
 OUT = os.path.join(os.path.dirname(__file__), '..', 'spycoach', 'app', 'weapon_names.json')
@@ -14,11 +16,13 @@ def english():
 
 
 def main():
-    en = english(); sch = IT.schema(); out = {}
+    en = english()
+    sch = items.schema()
+    out = {}
     for did, it in sch.get('items', {}).items():
         if not did.isdigit() or not isinstance(it, dict):
             continue
-        it = IT._resolve(it, sch.get('prefabs', {}))                  # stock items take their name from a prefab
+        it = items._resolve(it, sch.get('prefabs', {}))  # stock items take their name from a prefab
         if not str(it.get('item_class', '')).startswith('tf_weapon'):
             continue
         name = it.get('item_name', '')

@@ -1,16 +1,16 @@
 import pytest
 
-from spycoach.app import recognition as R, review_queue as Q
+from spycoach.app import recognition, review_queue
 from tools import review_questions as worker
 
 
 def test_question_selection_and_first_ambiguous_delivery(tmp_path, monkeypatch):
-    monkeypatch.setattr(R, 'DB', str(tmp_path / 'questions.sqlite'))
-    rare = Q.clip('demo', 0, 1, 0, 50, 'subject', 8, 'candidate_4.2')
-    ordinary = Q.clip('demo', 0, 1, 60, 110, 'subject', 8, 'detector')
+    monkeypatch.setattr(recognition, 'DB', str(tmp_path / 'questions.sqlite'))
+    rare = review_queue.clip('demo', 0, 1, 0, 50, 'subject', 8, 'candidate_4.2')
+    ordinary = review_queue.clip('demo', 0, 1, 60, 110, 'subject', 8, 'detector')
     key = rare[0]
-    with R.database() as db:
-        db.executemany(Q.INSERT, [ordinary, rare])
+    with recognition.database() as db:
+        db.executemany(review_queue.INSERT, [ordinary, rare])
         db.execute("INSERT INTO users VALUES('1','expert','expert')")
         db.execute("INSERT INTO users VALUES('2','other','expert')")
 
@@ -35,23 +35,37 @@ def test_question_selection_and_first_ambiguous_delivery(tmp_path, monkeypatch):
         worker.poll()
     assert worker.store({})['recent'] == [{'key': key, 'msg': None}]
 
-    messages.append({'id': '101', 'author': {'id': '1', 'username': 'expert'}, 'content': 'Open4.3.',
-                     'message_reference': {'message_id': '100'}, 'attachments': [{'url': media}]})
-    messages.append({'id': '102', 'author': {'id': '2', 'username': 'other'}, 'content': 'level 3',
-                     'message_reference': {'message_id': '100'}})
+    messages.append(
+        {
+            'id': '101',
+            'author': {'id': '1', 'username': 'expert'},
+            'content': 'Open4.3.',
+            'message_reference': {'message_id': '100'},
+            'attachments': [{'url': media}],
+        }
+    )
+    messages.append(
+        {
+            'id': '102',
+            'author': {'id': '2', 'username': 'other'},
+            'content': 'level 3',
+            'message_reference': {'message_id': '100'},
+        }
+    )
     worker.poll()
     worker.poll()
     assert len(sent) == 1
     assert worker.store({})['recent'] == [{'key': key, 'msg': '100'}]
-    with R.database() as db:
+    with recognition.database() as db:
         assert [tuple(row) for row in db.execute('SELECT id,key,attachments FROM replies ORDER BY id')] == [
-            ('101', key, f'["{media}"]'), ('102', key, '[]'),
+            ('101', key, f'["{media}"]'),
+            ('102', key, '[]'),
         ]
         assert [tuple(row) for row in db.execute('SELECT who,key,answer FROM votes')] == [('1', key, 'open_4.3')]
 
 
 def test_only_unambiguous_channel_replies_are_saved(monkeypatch):
-    monkeypatch.setattr(worker, 'EXCLUDED', {'ignored_user'})   # SPYCOACH_QUESTIONS_IGNORE
+    monkeypatch.setattr(worker, 'EXCLUDED', {'ignored_user'})  # SPYCOACH_QUESTIONS_IGNORE
     a, b = 'a' * 32, 'b' * 32
     records = [{'key': a, 'msg': '100'}, {'key': b, 'msg': '200'}]
     author = {'id': '3', 'username': 'reader'}

@@ -6,8 +6,16 @@ from .recognition_train import examples, extract, fit, split
 
 
 def row(key, answer, *, demo='d', subject='1', opponent='2', start=0, pair=(0, 1)):
-    return dict(key=key, demo=demo, subject=subject, opponent=opponent, start=start,
-                end=start + 30, pair=pair, expert={answer: 1})
+    return dict(
+        key=key,
+        demo=demo,
+        subject=subject,
+        opponent=opponent,
+        start=start,
+        end=start + 30,
+        pair=pair,
+        expert={answer: 1},
+    )
 
 
 def test_ambiguous_reviews_and_overlapping_clips():
@@ -27,7 +35,10 @@ def test_held_out_subject_cannot_appear_on_either_side_of_training_clip():
     same_subject = row('same_subject', '1', demo='e')
     same_opponent = row('same_opponent', '4', demo='f', subject='5', opponent='1')
     clean = row('clean', 'not_a_fight', demo='g', subject='5', opponent='2')
-    assert split([held, same_demo, same_subject, same_opponent, clean], lambda demo: demo == 'd') == ([clean], [held, same_demo])
+    assert split([held, same_demo, same_subject, same_opponent, clean], lambda demo: demo == 'd') == (
+        [clean],
+        [held, same_demo],
+    )
 
 
 def test_empty_snapshot_records_insufficient_labels():
@@ -38,9 +49,12 @@ def test_empty_snapshot_records_insufficient_labels():
 
 def test_subtype_scores_distinguish_41_from_plain_4():
     def example(key, answer, start, rules, legacy):
-        return dict(row(key, answer, start=start), subtype_41=dict(rules=rules, legacy=legacy),
-                    features={'fight': [0], 'level_1_vs_4': [0]},
-                    baseline={'fight': 1, 'level_1_vs_4': 1})
+        return dict(
+            row(key, answer, start=start),
+            subtype_41=dict(rules=rules, legacy=legacy),
+            features={'fight': [0], 'level_1_vs_4': [0]},
+            baseline={'fight': 1, 'level_1_vs_4': 1},
+        )
 
     rows = [example('positive', '4.1', 0, 1, 0), example('negative', '4', 40, 0, 0)]
     report, _ = fit({'version': 1, 'rows': rows})

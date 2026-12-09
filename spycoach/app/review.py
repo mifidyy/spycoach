@@ -1,33 +1,51 @@
-"""Fight review: what happened, what the tutorial would have prescribed, what was missed.   (A fight = cstrafe/engage.py)
+"""Fight review: what happened, what the tutorial would have prescribed, what was missed.
+(A fight = cstrafe/engage.py)
 
-review(pt, ev, fight)  ->  levels over time, prescribed counter, swings with their stab type, openings (strike geometry held), slalom and inside-stab chances, ghost counters.
-Ghosts: a scripted spy (exact SDK movement from the fight's first block, same speed class) runs a tutorial technique against the enemy's RECORDED path. The enemy did not react to the ghost,
-so this shows 'would the technique have found stab geometry if he had moved exactly like this' -- an illustration, not a causal replay.
+review(tracks, events, fight) -> levels over time, prescribed counter, swings with their stab type, openings (strike
+geometry held), slalom and inside-stab chances, ghost counters.
+
+Ghosts: a scripted spy (exact SDK movement from the fight's first block, same speed class) runs a tutorial technique
+against the enemy's RECORDED path. The enemy did not react to the ghost, so this shows 'would the technique have found
+stab geometry if he had moved exactly like this' -- an illustration, not a causal replay.
 """
-import json, os
+
+import json
+import os
+
 import numpy as np
-import demo.pairs as PR
-import demo.mapgeo as G
+from demo import pairs
+from demo import mapgeo
 from sim import core
-from cstrafe.engage import LEVEL_CODES, OUT as ENG, level_with_inside, STRIDE
-from cstrafe.episodes import feats, find_resets, W as EW
+from cstrafe.engage import LEVEL_CODES, OUT as ENGAGE_OUT, level_with_inside, STRIDE
+from cstrafe.episodes import feats, find_resets, W as EPISODE_W
 from cstrafe.levels import stab_type, PRESCRIBED
 
 BLOCK_TICKS = 4
-SPEED = {1: 400., 2: 300., 3: 240., 4: 280., 5: 320., 6: 230., 7: 300., 8: 320., 9: 300.}
+# max ground speed per class
+SPEED = {1: 400.0, 2: 300.0, 3: 240.0, 4: 280.0, 5: 320.0, 6: 230.0, 7: 300.0, 8: 320.0, 9: 300.0}
 
 
-def geometry_ok(pa, ya, pb, yb):
+def geometry_ok(pos_a, yaw_a, pos_b, yaw_b):
     """the strike rule on single states (numpy): reach 90 u / +-42 u, behind his shoulder line, view within 60 deg"""
-    v = pb - pa
-    n = np.hypot(v[..., 0], v[..., 1]) + 1e-9
-    fa = np.stack([np.cos(np.radians(ya)), np.sin(np.radians(ya))], -1); fb = np.stack([np.cos(np.radians(yb)), np.sin(np.radians(yb))], -1)
-    along = (v * fa).sum(-1); lat = np.abs(v[..., 0] * fa[..., 1] - v[..., 1] * fa[..., 0])
-    u = v / n[..., None]
-    return (along > 0) & (along <= 90) & (lat <= 42) & ((u * fb).sum(-1) > 0) & ((u * fa).sum(-1) > 0.5) & ((fb * fa).sum(-1) > -0.3)
+    rel = pos_b - pos_a
+    dist = np.hypot(rel[..., 0], rel[..., 1]) + 1e-9
+    facing_a = np.stack([np.cos(np.radians(yaw_a)), np.sin(np.radians(yaw_a))], -1)
+    facing_b = np.stack([np.cos(np.radians(yaw_b)), np.sin(np.radians(yaw_b))], -1)
+    along = (rel * facing_a).sum(-1)
+    lateral = np.abs(rel[..., 0] * facing_a[..., 1] - rel[..., 1] * facing_a[..., 0])
+    direction = rel / dist[..., None]
+    return (
+        (along > 0)
+        & (along <= 90)
+        & (lateral <= 42)
+        & ((direction * facing_b).sum(-1) > 0)
+        & ((direction * facing_a).sum(-1) > 0.5)
+        & ((facing_b * facing_a).sum(-1) > -0.3)
+    )
 
 
 def runs(mask, min_len=2):
+    """[(start, end)) of the runs of True in mask that are at least min_len long"""
     out, i, n = [], 0, len(mask)
     while i < n:
         if mask[i]:
@@ -42,156 +60,288 @@ def runs(mask, min_len=2):
     return out
 
 
-def ghost(pt, a, b, s0, s1, technique, delay=5):
-    """scripted spy from a's real state at s0 along the recorded path of b. Controllers see b `delay` blocks late (0.3 s) and never exceed human view speed."""
-    A, dt = pt.A, pt.block_s
-    M = SPEED.get(pt.cols[a]['cls'], 320.0)
-    T = s1 - s0
-    pos = np.array([A['x'][s0, a], A['y'][s0, a]], float); yaw = float(A['yaw'][s0, a])
-    vel = np.array([(A['x'][s0, a] - A['x'][s0 - 1, a]) / dt, (A['y'][s0, a] - A['y'][s0 - 1, a]) / dt], float)
+def ghost(tracks, a, b, s0, s1, technique, delay=5):
+    """Scripted spy from a's real state at s0 along the recorded path of b. Controllers see b `delay` blocks late
+    (0.3 s) and never exceed human view speed."""
+    arrays, dt = tracks.A, tracks.block_s
+    max_speed = SPEED.get(tracks.cols[a]['cls'], 320.0)
+    n_steps = s1 - s0
+    pos = np.array([arrays['x'][s0, a], arrays['y'][s0, a]], float)
+    yaw = float(arrays['yaw'][s0, a])
+    vel = np.array(
+        [
+            (arrays['x'][s0, a] - arrays['x'][s0 - 1, a]) / dt,
+            (arrays['y'][s0, a] - arrays['y'][s0 - 1, a]) / dt,
+        ],
+        float,
+    )
     path, ok_blocks = [], []
     side = 0
-    for k in range(T):
-        i = s0 + k; j = max(s0, i - delay)
-        bp = np.array([A['x'][j, b], A['y'][j, b]], float); byaw = float(A['yaw'][j, b])
-        if not np.isfinite(bp).all():
+    for k in range(n_steps):
+        block = s0 + k
+        # what the controller sees of b: `delay` blocks old
+        seen_block = max(s0, block - delay)
+        b_pos_seen = np.array([arrays['x'][seen_block, b], arrays['y'][seen_block, b]], float)
+        b_yaw_seen = float(arrays['yaw'][seen_block, b])
+        if not np.isfinite(b_pos_seen).all():
             break
-        v = bp - pos; d = float(np.hypot(*v)); brg = np.degrees(np.arctan2(v[1], v[0]))
-        bnow = np.array([A['x'][i, b], A['y'][i, b]], float)
-        fb = np.array([np.cos(np.radians(byaw)), np.sin(np.radians(byaw))])
+        to_b = b_pos_seen - pos
+        dist = float(np.hypot(*to_b))
+        bearing = np.degrees(np.arctan2(to_b[1], to_b[0]))
+        b_pos_now = np.array([arrays['x'][block, b], arrays['y'][block, b]], float)
+        b_facing = np.array([np.cos(np.radians(b_yaw_seen)), np.sin(np.radians(b_yaw_seen))])
         # which side puts me behind him: the sign of (his facing x vector to me)
-        cr = fb[0] * (pos - bp)[1] - fb[1] * (pos - bp)[0]
+        cross = b_facing[0] * (pos - b_pos_seen)[1] - b_facing[1] * (pos - b_pos_seen)[0]
         if technique == 'circle':
-            behind = float(np.dot(-(v / max(d, 1e-9)), fb)) < 0 if False else float(np.dot(v / max(d, 1e-9), fb)) > 0      # I am behind his shoulder line
-            orbit = 1 if cr > 0 else -1                                      # ONE strafe direction around him (towards his back), never reversing
-            if d > 160:
-                kf, ks = 1, orbit                                            # close the gap while circling
+            # I am behind his shoulder line
+            behind = (
+                float(np.dot(-(to_b / max(dist, 1e-9)), b_facing)) < 0
+                if False
+                else float(np.dot(to_b / max(dist, 1e-9), b_facing)) > 0
+            )
+            # ONE strafe direction around him (towards his back), never reversing
+            orbit = 1 if cross > 0 else -1
+            if dist > 160:
+                # close the gap while circling
+                fwd_key, side_key = 1, orbit
             elif behind:
-                kf, ks = 1, 0                                                # behind him: step in and stab
+                # behind him: step in and stab
+                fwd_key, side_key = 1, 0
             else:
-                kf, ks = 0, orbit                                            # circle at range until behind
-            tgt = brg + (-35.0 if cr > 0 else 35.0) if (d < 160 and not behind) else brg      # look past him in the direction of travel (wider circle): the tutorial's conscious adjusting
+                # circle at range until behind
+                fwd_key, side_key = 0, orbit
+            # look past him in the direction of travel (wider circle): the tutorial's conscious adjusting
+            target_yaw = bearing + (-35.0 if cross > 0 else 35.0) if (dist < 160 and not behind) else bearing
         elif technique == 'matador':
-            kf, ks = 1, (1 if d > 110 else -1)
-            tgt = brg
+            fwd_key, side_key = 1, (1 if dist > 110 else -1)
+            target_yaw = bearing
         elif technique == 'glue':
-            lat = np.array([A['x'][j, b] - A['x'][max(j - 3, s0), b], A['y'][j, b] - A['y'][max(j - 3, s0), b]])
-            ks = int(np.sign(lat[0] * np.sin(np.radians(yaw)) - lat[1] * np.cos(np.radians(yaw)))) if np.hypot(*lat) > 4 else 0   # copy his left/right
-            kf, tgt = 1, brg
+            b_motion = np.array(
+                [
+                    arrays['x'][seen_block, b] - arrays['x'][max(seen_block - 3, s0), b],
+                    arrays['y'][seen_block, b] - arrays['y'][max(seen_block - 3, s0), b],
+                ]
+            )
+            # copy his left/right
+            side_key = (
+                int(np.sign(b_motion[0] * np.sin(np.radians(yaw)) - b_motion[1] * np.cos(np.radians(yaw))))
+                if np.hypot(*b_motion) > 4
+                else 0
+            )
+            fwd_key, target_yaw = 1, bearing
         elif technique == 'inside':
-            kf, ks = (-1 if d < 85 else 1), (1 if cr > 0 else -1)
-            tgt = brg
+            fwd_key, side_key = (-1 if dist < 85 else 1), (1 if cross > 0 else -1)
+            target_yaw = bearing
         else:
-            kf, ks, tgt = 1, 0, brg
-        dy = ((tgt - yaw + 180) % 360 - 180)
-        dy = float(np.clip(dy, -30, 30))                                    # <= 500 deg/s: no aimbot
-        y1 = yaw + dy
-        for q in range(BLOCK_TICKS):
-            yq = np.radians(yaw + dy * (q + 1) / BLOCK_TICKS)
-            vel = core.walk_accel(core.friction_step(vel[None], 0.015)[0:1], np.array([yq]), np.array([float(kf)]), np.array([float(ks)]), np.array([M]), 0.015)[0]
+            fwd_key, side_key, target_yaw = 1, 0, bearing
+        turn = (target_yaw - yaw + 180) % 360 - 180
+        # <= 500 deg/s: no aimbot
+        turn = float(np.clip(turn, -30, 30))
+        new_yaw = yaw + turn
+        for tick in range(BLOCK_TICKS):
+            tick_yaw = np.radians(yaw + turn * (tick + 1) / BLOCK_TICKS)
+            vel = core.walk_accel(
+                core.friction_step(vel[None], 0.015)[0:1],
+                np.array([tick_yaw]),
+                np.array([float(fwd_key)]),
+                np.array([float(side_key)]),
+                np.array([max_speed]),
+                0.015,
+            )[0]
             pos = pos + vel * 0.015
-        yaw = y1
-        g = bool(geometry_ok(pos, yaw, bnow, float(A['yaw'][i, b])))
-        path.append([round(float(pos[0]), 1), round(float(pos[1]), 1), round(float(yaw), 1)]); ok_blocks.append(g)
-    first = next((k for k, g in enumerate(ok_blocks) if g), None)
-    return dict(technique=technique, path=path, first_geometry_block=None if first is None else int(s0 + first), blocks_in_geometry=int(sum(ok_blocks)), s0=int(s0))
+        yaw = new_yaw
+        in_geometry = bool(geometry_ok(pos, yaw, b_pos_now, float(arrays['yaw'][block, b])))
+        path.append([round(float(pos[0]), 1), round(float(pos[1]), 1), round(float(yaw), 1)])
+        ok_blocks.append(in_geometry)
+    first = next((k for k, hit in enumerate(ok_blocks) if hit), None)
+    return dict(
+        technique=technique,
+        path=path,
+        first_geometry_block=None if first is None else int(s0 + first),
+        blocks_in_geometry=int(sum(ok_blocks)),
+        s0=int(s0),
+    )
 
 
-def span_levels(pt, subj, oth, s0, s1):
-    """tutorial level of `subj` (relative to `oth`) in windows across [s0, s1): same rules as the engaged windows, but not filtered by engagement"""
-    A, dt = pt.A, pt.block_s
-    pr = PR.pair(pt, subj, oth)
-    real = pt.cols[subj]['recorder']
-    kf = A['rkf'][:, subj] if real else A['kf'][:, subj]; ks = A['rks'][:, subj] if real else A['ks'][:, subj]
-    vx, vy = PR.vel(A['x'][:, subj], A['y'][:, subj], dt)
+def span_levels(tracks, subj, oth, s0, s1):
+    """Tutorial level of `subj` (relative to `oth`) in windows across [s0, s1): same rules as the engaged windows,
+    but not filtered by engagement"""
+    arrays, dt = tracks.A, tracks.block_s
+    pair = pairs.pair(tracks, subj, oth)
+    is_recorder = tracks.cols[subj]['recorder']
+    fwd_keys = arrays['rkf'][:, subj] if is_recorder else arrays['kf'][:, subj]
+    side_keys = arrays['rks'][:, subj] if is_recorder else arrays['ks'][:, subj]
+    vx, vy = pairs.vel(arrays['x'][:, subj], arrays['y'][:, subj], dt)
     out = []
-    for s in range(max(0, s0), max(max(0, s0) + 1, min(len(pt.grid) - EW - 1, s1 - EW + 1)), STRIDE):
-        lvl = level_with_inside(kf[s:s + EW], ks[s:s + EW], pr['vr_a'][s:s + EW], vx[s:s + EW], vy[s:s + EW], dt)
-        out.append(dict(s=int(s), level=lvl))
+    for start in range(
+        max(0, s0), max(max(0, s0) + 1, min(len(tracks.grid) - EPISODE_W - 1, s1 - EPISODE_W + 1)), STRIDE
+    ):
+        level = level_with_inside(
+            fwd_keys[start : start + EPISODE_W],
+            side_keys[start : start + EPISODE_W],
+            pair['vr_a'][start : start + EPISODE_W],
+            vx[start : start + EPISODE_W],
+            vy[start : start + EPISODE_W],
+            dt,
+        )
+        out.append(dict(s=int(start), level=level))
     return out
 
 
-def wlevel(w):
+def wlevel(window):
     """level code of an engage window, with '1i' when it is level 1 and he turned the strafe (5th field)"""
-    if w[1] < 0:
+    if window[1] < 0:
         return None
-    c = LEVEL_CODES[w[1]]
-    return '1i' if c == '1' and len(w) > 4 and w[4] else c
+    code = LEVEL_CODES[window[1]]
+    return '1i' if code == '1' and len(window) > 4 and window[4] else code
 
 
 def modal(levels):
-    cnt = {}
-    for w in levels:
-        if w['level'] and w['level'] not in ('mixed', 'still'):
-            cnt[w['level']] = cnt.get(w['level'], 0) + 1
-    return max(cnt, key=cnt.get) if cnt else None
+    """the most common level of a list of windows (mixed / still do not count), or None"""
+    counts = {}
+    for window in levels:
+        if window['level'] and window['level'] not in ('mixed', 'still'):
+            counts[window['level']] = counts.get(window['level'], 0) + 1
+    return max(counts, key=counts.get) if counts else None
 
 
-def review(pt, ev, fi, geo=None, all_fights=()):
-    A, dt = pt.A, pt.block_s
-    a, b, s0, s1 = fi['a'], fi['b'], fi['s0'], fi['s1']
-    n = len(pt.grid)
-    lo, hi = max(1, s0 - 20), min(n - 2, s1 + 20)
-    own = [dict(s=int(w[0]), level=wlevel(w)) for w in fi['windows']]          # a's own engaged windows
-    # the OPPONENT's level is what decides which stab to use against him: his engaged windows against a if he had a fight with a, else the same rules over the span (not engagement-filtered)
-    opp_fight = next((f for f in all_fights if f['a'] == b and f['b'] == a and f['s0'] < s1 and f['s1'] > s0), None)
+def review(tracks, events, fight, geo=None, all_fights=()):
+    arrays, dt = tracks.A, tracks.block_s
+    a, b, s0, s1 = fight['a'], fight['b'], fight['s0'], fight['s1']
+    n_blocks = len(tracks.grid)
+    lo, hi = max(1, s0 - 20), min(n_blocks - 2, s1 + 20)
+    # a's own engaged windows
+    own = [dict(s=int(window[0]), level=wlevel(window)) for window in fight['windows']]
+    # the OPPONENT's level is what decides which stab to use against him: his engaged windows against a if he had a
+    # fight with a, else the same rules over the span (not engagement-filtered)
+    opp_fight = next(
+        (
+            other
+            for other in all_fights
+            if other['a'] == b and other['b'] == a and other['s0'] < s1 and other['s1'] > s0
+        ),
+        None,
+    )
     if opp_fight:
-        opp = [dict(s=int(w[0]), level=wlevel(w)) for w in opp_fight['windows']]
+        opp = [dict(s=int(window[0]), level=wlevel(window)) for window in opp_fight['windows']]
     else:
-        opp = span_levels(pt, b, a, s0, s1)
+        opp = span_levels(tracks, b, a, s0, s1)
     his, mine = modal(opp), modal(own)
     from cstrafe.profiles import fight_row
-    if 'exchange' in fi.get('why', {}):
-        mine = fight_row('', 0, fi)['mode']
+
+    if 'exchange' in fight.get('why', {}):
+        mine = fight_row('', 0, fight)['mode']
     if opp_fight and 'exchange' in opp_fight.get('why', {}):
         his = fight_row('', 0, opp_fight)['mode']
-    out = dict(a=a, b=b, s0=int(s0), s1=int(s1), levels=opp, own_levels=own, his_level=his, own_level=mine, opp_engaged=bool(opp_fight), prescribed=PRESCRIBED.get(his) if his else None, notes=[])
+    out = dict(
+        a=a,
+        b=b,
+        s0=int(s0),
+        s1=int(s1),
+        levels=opp,
+        own_levels=own,
+        his_level=his,
+        own_level=mine,
+        opp_engaged=bool(opp_fight),
+        prescribed=PRESCRIBED.get(his) if his else None,
+        notes=[],
+    )
+
     # --- this player's (a) swings if he is a recorder spy: stab type and outcome; and b's if b is the recorder
-    pr = PR.pair(pt, a, b)
+    pair = pairs.pair(tracks, a, b)
     swings = []
     for rec_col, tgt in ((a, b), (b, a)):
-        if pt.rec == rec_col and pt.cols[rec_col]['cls'] == 8:
-            for sw in PR.swings(pt, ev, col=rec_col):
-                if lo <= sw['block'] <= hi and sw['target'] == tgt and sw['block'] >= EW + 2:
+        if tracks.rec == rec_col and tracks.cols[rec_col]['cls'] == 8:
+            for swing in pairs.swings(tracks, events, col=rec_col):
+                if lo <= swing['block'] <= hi and swing['target'] == tgt and swing['block'] >= EPISODE_W + 2:
                     try:
-                        f = feats(pt, ev, sw, geo, rec_col)
-                        swings.append(dict(b=sw['block'], by=int(rec_col), result=sw['result'], range=round(sw['range']), type=stab_type(f), rear=round(float(f['rear'])), v_reset=int(f['v_reset']), inside=int(f['s_inside'])))
+                        features = feats(tracks, events, swing, geo, rec_col)
+                        swings.append(
+                            dict(
+                                b=swing['block'],
+                                by=int(rec_col),
+                                result=swing['result'],
+                                range=round(swing['range']),
+                                type=stab_type(features),
+                                rear=round(float(features['rear'])),
+                                v_reset=int(features['v_reset']),
+                                inside=int(features['s_inside']),
+                            )
+                        )
                     except Exception:  # noqa
-                        swings.append(dict(b=sw['block'], by=int(rec_col), result=sw['result'], range=round(sw['range']), type=None))
+                        swings.append(
+                            dict(
+                                b=swing['block'],
+                                by=int(rec_col),
+                                result=swing['result'],
+                                range=round(swing['range']),
+                                type=None,
+                            )
+                        )
     out['swings'] = swings
+
     # --- openings: the strike geometry held for >= 2 blocks (a attacking b), and for the recorder whether he swung
-    pa = np.stack([A['x'][:, a], A['y'][:, a]], -1); pb = np.stack([A['x'][:, b], A['y'][:, b]], -1)
-    ok = np.zeros(n, bool)
-    ok[lo:hi] = geometry_ok(pa[lo:hi], A['yaw'][lo:hi, a], pb[lo:hi], A['yaw'][lo:hi, b]) & (np.abs(pr['dz'][lo:hi]) < 60)
+    pos_a = np.stack([arrays['x'][:, a], arrays['y'][:, a]], -1)
+    pos_b = np.stack([arrays['x'][:, b], arrays['y'][:, b]], -1)
+    geometry = np.zeros(n_blocks, bool)
+    geometry[lo:hi] = geometry_ok(pos_a[lo:hi], arrays['yaw'][lo:hi, a], pos_b[lo:hi], arrays['yaw'][lo:hi, b]) & (
+        np.abs(pair['dz'][lo:hi]) < 60
+    )
     openings = []
-    swing_blocks = np.array([s['b'] for s in swings if s['by'] == a]) if swings else np.zeros(0)
-    for (i, j) in runs(ok, 2):
-        swung = bool(len(swing_blocks) and ((swing_blocks >= i - 4) & (swing_blocks <= j + 1)).any())
-        openings.append(dict(s=int(i), e=int(j), dur=round((j - i) * dt, 2), swung=swung if pt.rec == a else None))
+    swing_blocks = np.array([swing['b'] for swing in swings if swing['by'] == a]) if swings else np.zeros(0)
+    for start, end in runs(geometry, 2):
+        swung = bool(len(swing_blocks) and ((swing_blocks >= start - 4) & (swing_blocks <= end + 1)).any())
+        openings.append(
+            dict(s=int(start), e=int(end), dur=round((end - start) * dt, 2), swung=swung if tracks.rec == a else None)
+        )
     out['openings'] = openings
-    out['missed'] = [o for o in openings if o['swung'] is False]
+    out['missed'] = [opening for opening in openings if opening['swung'] is False]
+
     # --- slalom chance: his view flips across behind me (|aim| > 135 both sides of a sign flip)
-    ab = pr['aim_b']
-    sl = [int(i) for i in range(lo, hi - 1) if np.isfinite(ab[i]) and np.isfinite(ab[i + 1]) and abs(ab[i]) > 135 and abs(ab[i + 1]) > 135 and np.sign(ab[i]) != np.sign(ab[i + 1])]
-    out['slalom'] = sl[:10]
+    b_aim = pair['aim_b']
+    slalom = [
+        int(block)
+        for block in range(lo, hi - 1)
+        if np.isfinite(b_aim[block])
+        and np.isfinite(b_aim[block + 1])
+        and abs(b_aim[block]) > 135
+        and abs(b_aim[block + 1]) > 135
+        and np.sign(b_aim[block]) != np.sign(b_aim[block + 1])
+    ]
+    out['slalom'] = slalom[:10]
+
     # --- his resets (turning the strafe) = inside-stab chances
-    kf_b = A['rkf'][:, b] if pt.cols[b]['recorder'] else A['kf'][:, b]; ks_b = A['rks'][:, b] if pt.cols[b]['recorder'] else A['ks'][:, b]
-    vx, vy = PR.vel(A['x'][:, b], A['y'][:, b], dt)
-    rs = find_resets(kf_b[lo:hi], ks_b[lo:hi], vx[lo:hi], vy[lo:hi])
-    out['resets'] = [dict(s=int(lo + r0), e=int(lo + r1), rot=round(rot)) for r0, r1, rot in rs]
+    b_fwd_keys = arrays['rkf'][:, b] if tracks.cols[b]['recorder'] else arrays['kf'][:, b]
+    b_side_keys = arrays['rks'][:, b] if tracks.cols[b]['recorder'] else arrays['ks'][:, b]
+    vx, vy = pairs.vel(arrays['x'][:, b], arrays['y'][:, b], dt)
+    resets = find_resets(b_fwd_keys[lo:hi], b_side_keys[lo:hi], vx[lo:hi], vy[lo:hi])
+    out['resets'] = [dict(s=int(lo + start), e=int(lo + end), rot=round(rot)) for start, end, rot in resets]
+
     # --- ghosts
     techs = [PRESCRIBED.get(his)] if his in PRESCRIBED else []
-    techs += [t for t in ('circle', 'matador', 'glue', 'inside') if t not in techs]
-    g = []
-    for t in techs[:4]:
+    techs += [tech for tech in ('circle', 'matador', 'glue', 'inside') if tech not in techs]
+    ghosts = []
+    for tech in techs[:4]:
         try:
-            g.append(ghost(pt, a, b, max(s0, 6), min(s1, s0 + 100), {'backpedal': 'inside'}.get(t, t)))
+            ghosts.append(ghost(tracks, a, b, max(s0, 6), min(s1, s0 + 100), {'backpedal': 'inside'}.get(tech, tech)))
         except Exception:  # noqa
             pass
-    out['ghosts'] = g
+    out['ghosts'] = ghosts
     if his:
-        out['notes'].append('his level in this fight: %s; the tutorial prescribes the %s stab' % (his, PRESCRIBED.get(his)))
-    out['notes'].append('his level is %s' % ('read from his engaged windows against you' if opp_fight else 'read from his movement over the span (he may not have been reacting to you)'))
+        out['notes'].append(
+            'his level in this fight: %s; the tutorial prescribes the %s stab' % (his, PRESCRIBED.get(his))
+        )
+    out['notes'].append(
+        'his level is %s'
+        % (
+            'read from his engaged windows against you'
+            if opp_fight
+            else 'read from his movement over the span (he may not have been reacting to you)'
+        )
+    )
     if out['missed']:
-        out['notes'].append('%d opening(s) with strike geometry held and no swing (%.2f s in total)' % (len(out['missed']), sum(o['dur'] for o in out['missed'])))
+        out['notes'].append(
+            '%d opening(s) with strike geometry held and no swing (%.2f s in total)'
+            % (len(out['missed']), sum(opening['dur'] for opening in out['missed']))
+        )
     return out

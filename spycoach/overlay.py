@@ -1,13 +1,28 @@
-"""spycoach overlay: annotated video for a POV clip that has a demo (the demo is the ground truth; nothing is read from pixels).
-Alignment: clip file name -> demo, refined by correlating the recorded view yaw rate with the video's horizontal image motion; the same regression gives px per degree, hence the horizontal FOV.
+"""spycoach overlay: annotated video for a POV clip that has a demo (the demo is the ground truth; nothing is read
+from pixels).
+
+Alignment: clip file name -> demo, refined by correlating the recorded view yaw rate with the video's horizontal
+image motion; the same regression gives px per degree, hence the horizontal FOV.
+
 Drawn on the video (world -> screen projection with the calibrated FOV):
- * ring at the opponent's DISPLAYED position (what your screen shows, ~0.1 s old) and a second marker at where he really is now (server state), so you can see how stale the picture is;
- * where he is going: his predicted ground path for the next 0.7 s with a 10-90 % fan, from the learned opponent model while you keep your current keys (A forced to hold keys);
- * strike rule on the TRUE state: 'OPENING' when a swing now would backstab (him rewound by your ping+0.1 s), plus the same rule on what you see;
- * advantage bar (learned two-sided value, true state and as-you-see-it) and a risk bar (P he backstabs you within 1 s), exposure warning when your back is open to him in range;
- * radar (view-up). No manoeuvre advice: the simulator shows no reliable per-moment manoeuvre signal (findings/DEMO/D_value_and_advice.md)."""
-import json, os, subprocess
-import numpy as np, pandas as pd
+ * ring at the opponent's DISPLAYED position (what your screen shows, ~0.1 s old) and a second marker at where he
+   really is now (server state), so you can see how stale the picture is;
+ * where he is going: his predicted ground path for the next 0.7 s with a 10-90 % fan, from the learned opponent
+   model while you keep your current keys (A forced to hold keys);
+ * strike rule on the TRUE state: 'OPENING' when a swing now would backstab (him rewound by your ping+0.1 s), plus
+   the same rule on what you see;
+ * advantage bar (learned two-sided value, true state and as-you-see-it) and a risk bar (P he backstabs you within
+   1 s), exposure warning when your back is open to him in range;
+ * radar (view-up). No manoeuvre advice: the simulator shows no reliable per-moment manoeuvre signal
+   (findings/DEMO/D_value_and_advice.md).
+"""
+
+import json
+import os
+import subprocess
+
+import numpy as np
+import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 from scipy.signal import fftconvolve
 from demo.fulldata import FullDemo, TICK
@@ -26,282 +41,541 @@ EYE = 68.0
 FONTS = {}
 
 
-def font(sz):
-    if sz not in FONTS:
-        for fp in ('/usr/share/fonts/TTF/DejaVuSans.ttf', '/usr/share/fonts/dejavu/DejaVuSans.ttf', '/usr/share/fonts/noto/NotoSans-Regular.ttf'):
-            if os.path.exists(fp):
-                FONTS[sz] = ImageFont.truetype(fp, sz); break
+def font(size):
+    if size not in FONTS:
+        for path in (
+            '/usr/share/fonts/TTF/DejaVuSans.ttf',
+            '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+            '/usr/share/fonts/noto/NotoSans-Regular.ttf',
+        ):
+            if os.path.exists(path):
+                FONTS[size] = ImageFont.truetype(path, size)
+                break
         else:
-            FONTS[sz] = ImageFont.load_default(size=sz)
-    return FONTS[sz]
+            FONTS[size] = ImageFont.load_default(size=size)
+    return FONTS[size]
 
 
-def cmd_yaw_series(d):
-    u = d.uc
-    t = u['tick'].astype(float); y = u['yaw']
-    keep = np.r_[True, np.diff(t) > 0]
-    return t[keep] * TICK, np.unwrap(np.radians(y[keep]))
+def cmd_yaw_series(full_demo):
+    """the recorder's view yaw from his user commands: (times in s, unwrapped yaw in radians)"""
+    usercmds = full_demo.uc
+    ticks = usercmds['tick'].astype(float)
+    yaw = usercmds['yaw']
+    keep = np.r_[True, np.diff(ticks) > 0]
+    return ticks[keep] * TICK, np.unwrap(np.radians(yaw[keep]))
 
 
-def align(sig, fps, d, approx_start, search=25.0):
-    tt, yaw = cmd_yaw_series(d)
-    n = len(sig)
-    k = np.arange(-int(search * fps), int(search * fps) + n)
-    tq = approx_start + k / fps
-    yq = np.interp(tq, tt, yaw)
-    rate = np.gradient(yq) * (180 / np.pi)                     # deg per frame
-    x = (sig - sig.mean()) / (sig.std() + 1e-9)
-    c = fftconvolve(rate, x[::-1], mode='valid')                # sum rate[k+j]*x[j]
-    cs = np.cumsum(np.r_[0, rate]); cs2 = np.cumsum(np.r_[0, rate ** 2])
-    m = (cs[n:] - cs[:-n]) / n; v = (cs2[n:] - cs2[:-n]) / n - m ** 2
-    corr = (c / n) / np.sqrt(np.maximum(v, 1e-12))
-    i = int(np.argmax(np.abs(corr)))
-    start = approx_start + (k[0] + i) / fps
-    seg = rate[i:i + n]
-    # px per degree: robust median ratio over frames with a moderate turn rate (phase correlation saturates on fast turns; near-zero rates are noise)
-    m = (np.abs(seg) > 0.4) & (np.abs(seg) < 6.0) & (np.abs(sig) < 40)
-    slope = float(np.median(np.abs(sig[m] / seg[m]))) if m.sum() > 20 else float(abs(np.dot(seg - seg.mean(), sig - sig.mean()) / (np.dot(seg - seg.mean(), seg - seg.mean()) + 1e-9)))
-    return start, float(corr[i]), slope
+def align(flow, fps, full_demo, approx_start, search=25.0):
+    """Find the clip's start in the demo: the offset (within +-search s of approx_start) where the recorded yaw rate
+    correlates best with the video's horizontal motion. Returns (start s, correlation, px per degree)."""
+    cmd_times, cmd_yaw = cmd_yaw_series(full_demo)
+    n_frames = len(flow)
+    offsets = np.arange(-int(search * fps), int(search * fps) + n_frames)
+    query_times = approx_start + offsets / fps
+    query_yaw = np.interp(query_times, cmd_times, cmd_yaw)
+    # deg per frame
+    yaw_rate = np.gradient(query_yaw) * (180 / np.pi)
+    flow_norm = (flow - flow.mean()) / (flow.std() + 1e-9)
+    # sum rate[k+j]*x[j]
+    cross = fftconvolve(yaw_rate, flow_norm[::-1], mode='valid')
+    cum_rate = np.cumsum(np.r_[0, yaw_rate])
+    cum_rate_sq = np.cumsum(np.r_[0, yaw_rate**2])
+    window_mean = (cum_rate[n_frames:] - cum_rate[:-n_frames]) / n_frames
+    window_var = (cum_rate_sq[n_frames:] - cum_rate_sq[:-n_frames]) / n_frames - window_mean**2
+    corr = (cross / n_frames) / np.sqrt(np.maximum(window_var, 1e-12))
+    best = int(np.argmax(np.abs(corr)))
+    start = approx_start + (offsets[0] + best) / fps
+    seg_rate = yaw_rate[best : best + n_frames]
+    # px per degree: robust median ratio over frames with a moderate turn rate
+    # (phase correlation saturates on fast turns; near-zero rates are noise)
+    moderate = (np.abs(seg_rate) > 0.4) & (np.abs(seg_rate) < 6.0) & (np.abs(flow) < 40)
+    slope = (
+        float(np.median(np.abs(flow[moderate] / seg_rate[moderate])))
+        if moderate.sum() > 20
+        else float(
+            abs(
+                np.dot(seg_rate - seg_rate.mean(), flow - flow.mean())
+                / (np.dot(seg_rate - seg_rate.mean(), seg_rate - seg_rate.mean()) + 1e-9)
+            )
+        )
+    )
+    return start, float(corr[best]), slope
 
 
 class Cam:
+    """pinhole camera of the recorder's view: world point -> screen pixel"""
+
     def __init__(self, W, H, hfov_deg):
         self.W, self.H = W, H
         self.f = (W / 2) / np.tan(np.radians(hfov_deg) / 2)
 
-    def project(self, P, eye, yaw_deg, pitch_deg):
-        y = np.radians(yaw_deg); p = np.radians(pitch_deg)
-        fwd = np.array([np.cos(p) * np.cos(y), np.cos(p) * np.sin(y), -np.sin(p)])
-        right = np.array([np.sin(y), -np.cos(y), 0.0])
-        up = np.array([np.sin(p) * np.cos(y), np.sin(p) * np.sin(y), np.cos(p)])
-        v = np.asarray(P, float) - eye
-        z = float(v @ fwd)
-        if z < 12:
+    def project(self, point, eye, yaw_deg, pitch_deg):
+        yaw = np.radians(yaw_deg)
+        pitch = np.radians(pitch_deg)
+        fwd = np.array([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)])
+        right = np.array([np.sin(yaw), -np.cos(yaw), 0.0])
+        up = np.array([np.sin(pitch) * np.cos(yaw), np.sin(pitch) * np.sin(yaw), np.cos(pitch)])
+        rel = np.asarray(point, float) - eye
+        depth = float(rel @ fwd)
+        if depth < 12:
             return None
-        return (self.W / 2 + self.f * float(v @ right) / z, self.H / 2 - self.f * float(v @ up) / z)
+        return (self.W / 2 + self.f * float(rel @ right) / depth, self.H / 2 - self.f * float(rel @ up) / depth)
 
 
-def build_series(d, t0, t1, a_ent, cands, models):
+def build_series(full_demo, t0, t1, a_ent, cands, models):
     """value-model series per candidate enemy on a 4-tick grid"""
-    g0 = int(t0) - 80
-    A = d.exact_track(a_ent, g0, int(t1) + 80, BLOCK)
+    grid_start = int(t0) - 80
+    track_a = full_demo.exact_track(a_ent, grid_start, int(t1) + 80, BLOCK)
     out = {}
-    for e in cands:
-        B = d.exact_track(e, g0, int(t1) + 80, BLOCK)
-        kA = decode_blocks(A['x'], A['y'], A['yaw'], 320.0)[0]; kB = decode_blocks(B['x'], B['y'], B['yaw'], 320.0)[0]
-        ksA = np.array([COMBOS[b][1] if b >= 0 else np.nan for b in kA] + [np.nan]); ksB = np.array([COMBOS[b][1] if b >= 0 else np.nan for b in kB] + [np.nan])
-        idx = np.arange(12, len(A['x']))
-        ok = np.isfinite(A['x'][idx]) & np.isfinite(B['x'][idx]) & np.isfinite(A['x'][idx - 2]) & np.isfinite(B['x'][idx - 2]) & np.isfinite(B['x'][idx - 5]) & np.isfinite(B['x'][idx - 7]) & np.isfinite(A['yaw'][idx]) & np.isfinite(B['yaw'][idx]) & np.isfinite(B['yaw'][idx - 5])
-        idx = idx[ok]
+    for enemy in cands:
+        track_b = full_demo.exact_track(enemy, grid_start, int(t1) + 80, BLOCK)
+        keys_a = decode_blocks(track_a['x'], track_a['y'], track_a['yaw'], 320.0)[0]
+        keys_b = decode_blocks(track_b['x'], track_b['y'], track_b['yaw'], 320.0)[0]
+        side_keys_a = np.array([COMBOS[combo][1] if combo >= 0 else np.nan for combo in keys_a] + [np.nan])
+        side_keys_b = np.array([COMBOS[combo][1] if combo >= 0 else np.nan for combo in keys_b] + [np.nan])
+        idx = np.arange(12, len(track_a['x']))
+        valid = (
+            np.isfinite(track_a['x'][idx])
+            & np.isfinite(track_b['x'][idx])
+            & np.isfinite(track_a['x'][idx - 2])
+            & np.isfinite(track_b['x'][idx - 2])
+            & np.isfinite(track_b['x'][idx - 5])
+            & np.isfinite(track_b['x'][idx - 7])
+            & np.isfinite(track_a['yaw'][idx])
+            & np.isfinite(track_b['yaw'][idx])
+            & np.isfinite(track_b['yaw'][idx - 5])
+        )
+        idx = idx[valid]
         if len(idx) == 0:
             continue
-        XT = state_feats(A, B, ksA, ksB, idx, idx); XO = state_feats(A, B, ksA, ksB, idx, idx - 5)
-        M = models['models']
-        out[e] = dict(tick=A['tick'][idx], VT=M[('XT', 'A_stabs')].predict_proba(XT)[:, 1] - M[('XT', 'B_stabs')].predict_proba(XT)[:, 1],
-                      VO=M[('XO', 'A_stabs')].predict_proba(XO)[:, 1] - M[('XO', 'B_stabs')].predict_proba(XO)[:, 1], risk=M[('XT', 'B_stabs')].predict_proba(XT)[:, 1],
-                      marginB=XT[:, 5], marginA=XT[:, 4])
+        # features of the true state, and of the state as you see it (him 5 blocks old)
+        feats_true = state_feats(track_a, track_b, side_keys_a, side_keys_b, idx, idx)
+        feats_seen = state_feats(track_a, track_b, side_keys_a, side_keys_b, idx, idx - 5)
+        fitted = models['models']
+        out[enemy] = dict(
+            tick=track_a['tick'][idx],
+            VT=fitted[('XT', 'A_stabs')].predict_proba(feats_true)[:, 1]
+            - fitted[('XT', 'B_stabs')].predict_proba(feats_true)[:, 1],
+            VO=fitted[('XO', 'A_stabs')].predict_proba(feats_seen)[:, 1]
+            - fitted[('XO', 'B_stabs')].predict_proba(feats_seen)[:, 1],
+            risk=fitted[('XT', 'B_stabs')].predict_proba(feats_true)[:, 1],
+            marginB=feats_true[:, 5],
+            marginA=feats_true[:, 4],
+        )
     return out
 
 
-def predict_path(d, a_ent, b_ent, T, polA, polB, rng, nbt=12, N=48):
-    """B's predicted ground path from server-now tick T while A holds its current keys. returns dict with percentile paths (nbt+1, 2) and facing"""
-    t_lo = int(T) - 80; t_hi = int(T) + 8 * BLOCK
-    A = d.exact_track(a_ent, t_lo, t_hi, BLOCK); B = d.exact_track(b_ent, t_lo, t_hi, BLOCK)
-    g0 = int(round((T - t_lo) / BLOCK))
+def predict_path(full_demo, a_ent, b_ent, T, polA, polB, rng, nbt=12, N=48):
+    """B's predicted ground path from server-now tick T while A holds its current keys.
+    returns dict with percentile paths (nbt+1, 2) and facing"""
+    t_lo = int(T) - 80
+    t_hi = int(T) + 8 * BLOCK
+    track_a = full_demo.exact_track(a_ent, t_lo, t_hi, BLOCK)
+    track_b = full_demo.exact_track(b_ent, t_lo, t_hi, BLOCK)
+    now_block = int(round((T - t_lo) / BLOCK))
     from demo.opp_eval import keys_for
-    kfA, ksA = keys_for(A, 320.0); kfB, ksB = keys_for(B, 320.0)
-    hb = np.arange(g0 - 5, g0 + 1)
-    need = [B['x'][hb], A['x'][hb], kfB[g0 - 3:g0], ksB[g0 - 5:g0], kfA[g0 - 3:g0], ksA[g0 - 5:g0]]
-    if g0 < 8 or not all(np.isfinite(x).all() for x in need):
+
+    fwd_keys_a, side_keys_a = keys_for(track_a, 320.0)
+    fwd_keys_b, side_keys_b = keys_for(track_b, 320.0)
+    history = np.arange(now_block - 5, now_block + 1)
+    need = [
+        track_b['x'][history],
+        track_a['x'][history],
+        fwd_keys_b[now_block - 3 : now_block],
+        side_keys_b[now_block - 5 : now_block],
+        fwd_keys_a[now_block - 3 : now_block],
+        side_keys_a[now_block - 5 : now_block],
+    ]
+    if now_block < 8 or not all(np.isfinite(values).all() for values in need):
         return None
-    ab = np.arange(g0 - 5, g0 + nbt + 1); ab = np.clip(ab, 0, len(A['x']) - 1)
-    ping = float(A['ping'][g0]) if np.isfinite(A['ping'][g0]) else 40.0
-    S = dict(Bh_x=B['x'][hb][None], Bh_y=B['y'][hb][None], Bh_yaw=B['yaw'][hb][None], Bh_kf=np.r_[kfB[g0 - 5:g0], 0.0][None], Bh_ks=np.r_[ksB[g0 - 5:g0], 0.0][None], Bz=np.array([B['z'][g0]]), M_B=np.array([320.0]), cls_B=np.array([8.0]), ping_B=np.array([B['ping'][g0]]),
-             v0_B=(np.array([B['x'][g0] - B['x'][g0 - 1], B['y'][g0] - B['y'][g0 - 1]]) / (BLOCK * TICK))[None],
-             A_x=A['x'][ab][None], A_y=A['y'][ab][None], A_yaw=A['yaw'][ab][None], Az=np.array([A['z'][g0]]), M_A=np.array([320.0]), cls_A=np.array([8.0]), ping_A=np.array([ping]),
-             Ah_kf=np.r_[kfA[g0 - 5:g0], 0.0][None], Ah_ks=np.r_[ksA[g0 - 5:g0], 0.0][None], v0_A=(np.array([A['x'][g0] - A['x'][g0 - 1], A['y'][g0] - A['y'][g0 - 1]]) / (BLOCK * TICK))[None])
-    fz = dict(k=np.zeros(1, int), n=np.full(1, nbt), f=np.array([kfA[g0 - 1]]), s=np.array([ksA[g0 - 1]]))
-    o = simulate(S, N, rng, polB, polA=polA, a_mode='sim', a_forced=fz, nb_total=nbt, resolve=False)
-    pb = o['posB'][0]; yb = o['yawB'][0]; PRE = o['PRE']
-    ticks = np.arange(0, nbt * BLOCK + 1, BLOCK) + PRE
-    P = pb[:, ticks]                                          # (N, nbt+1, 2)
-    med = np.mean(P, 0)
-    med[1:-1] = (med[:-2] + med[1:-1] * 2 + med[2:]) / 4          # light smoothing of the mean path
-    med = med[:9]
-    return dict(med=med, lo=np.percentile(P, 10, 0)[:9], hi=np.percentile(P, 90, 0)[:9], yaw=yb[:, ticks][:, -1], zB=float(B['z'][g0]), T=T, now=np.array([B['x'][g0], B['y'][g0]]))
+    a_blocks = np.arange(now_block - 5, now_block + nbt + 1)
+    a_blocks = np.clip(a_blocks, 0, len(track_a['x']) - 1)
+    ping = float(track_a['ping'][now_block]) if np.isfinite(track_a['ping'][now_block]) else 40.0
+    start_state = dict(
+        Bh_x=track_b['x'][history][None],
+        Bh_y=track_b['y'][history][None],
+        Bh_yaw=track_b['yaw'][history][None],
+        Bh_kf=np.r_[fwd_keys_b[now_block - 5 : now_block], 0.0][None],
+        Bh_ks=np.r_[side_keys_b[now_block - 5 : now_block], 0.0][None],
+        Bz=np.array([track_b['z'][now_block]]),
+        M_B=np.array([320.0]),
+        cls_B=np.array([8.0]),
+        ping_B=np.array([track_b['ping'][now_block]]),
+        v0_B=(
+            np.array(
+                [
+                    track_b['x'][now_block] - track_b['x'][now_block - 1],
+                    track_b['y'][now_block] - track_b['y'][now_block - 1],
+                ]
+            )
+            / (BLOCK * TICK)
+        )[None],
+        A_x=track_a['x'][a_blocks][None],
+        A_y=track_a['y'][a_blocks][None],
+        A_yaw=track_a['yaw'][a_blocks][None],
+        Az=np.array([track_a['z'][now_block]]),
+        M_A=np.array([320.0]),
+        cls_A=np.array([8.0]),
+        ping_A=np.array([ping]),
+        Ah_kf=np.r_[fwd_keys_a[now_block - 5 : now_block], 0.0][None],
+        Ah_ks=np.r_[side_keys_a[now_block - 5 : now_block], 0.0][None],
+        v0_A=(
+            np.array(
+                [
+                    track_a['x'][now_block] - track_a['x'][now_block - 1],
+                    track_a['y'][now_block] - track_a['y'][now_block - 1],
+                ]
+            )
+            / (BLOCK * TICK)
+        )[None],
+    )
+    # A keeps the keys of his last block for the whole rollout
+    forced_keys = dict(
+        k=np.zeros(1, int),
+        n=np.full(1, nbt),
+        f=np.array([fwd_keys_a[now_block - 1]]),
+        s=np.array([side_keys_a[now_block - 1]]),
+    )
+    rollout = simulate(
+        start_state, N, rng, polB, polA=polA, a_mode='sim', a_forced=forced_keys, nb_total=nbt, resolve=False
+    )
+    pos_b = rollout['posB'][0]
+    yaw_b = rollout['yawB'][0]
+    pre = rollout['PRE']
+    ticks = np.arange(0, nbt * BLOCK + 1, BLOCK) + pre
+    # (N, nbt+1, 2)
+    paths = pos_b[:, ticks]
+    mean_path = np.mean(paths, 0)
+    # light smoothing of the mean path
+    mean_path[1:-1] = (mean_path[:-2] + mean_path[1:-1] * 2 + mean_path[2:]) / 4
+    mean_path = mean_path[:9]
+    return dict(
+        med=mean_path,
+        lo=np.percentile(paths, 10, 0)[:9],
+        hi=np.percentile(paths, 90, 0)[:9],
+        yaw=yaw_b[:, ticks][:, -1],
+        zB=float(track_b['z'][now_block]),
+        T=T,
+        now=np.array([track_b['x'][now_block], track_b['y'][now_block]]),
+    )
 
 
 def fan_polygon(cam, eye, yaw, pitch, path, z):
-    pts_l = []; pts_r = []
+    left_pts = []
+    right_pts = []
     for k in range(len(path['med'])):
-        m = path['med'][k]; l = path['lo'][k]; h = path['hi'][k]
-        d = h - l
-        pm = cam.project((m[0], m[1], z), eye, yaw, pitch)
-        if pm is None:
+        mid = path['med'][k]
+        low = path['lo'][k]
+        high = path['hi'][k]
+        spread = high - low
+        projected = cam.project((mid[0], mid[1], z), eye, yaw, pitch)
+        if projected is None:
             continue
-        pts_l.append(pm)
-    return pts_l
+        left_pts.append(projected)
+    return left_pts
 
 
 def run(clip, demo=None, out=None, offset_s=None, hfov=None):
-    W, H, fps, dur = probe(clip)
+    width, height, fps, duration = probe(clip)
     stem, end_s = (demo, None) if demo else find_demo(clip)
     if end_s is None:
-        end_s = (offset_s or 0.0) + dur
+        end_s = (offset_s or 0.0) + duration
     ensure_dump(stem)
-    d = FullDemo(stem)
-    approx = end_s - dur
-    print('demo', stem, 'clip', round(dur, 1), 's; recording player', d.meta['nick'], flush=True)
-    sig, vfps = flow_signal(clip)
-    start, corr, slope = align(sig, vfps, d, approx)
-    ok = abs(corr) > 0.35
+    full_demo = FullDemo(stem)
+    approx_start = end_s - duration
+    print('demo', stem, 'clip', round(duration, 1), 's; recording player', full_demo.meta['nick'], flush=True)
+
+    # ---- align the clip with the demo, calibrate the FOV
+    flow, video_fps = flow_signal(clip)
+    start, corr, slope = align(flow, video_fps, full_demo, approx_start)
+    aligned = abs(corr) > 0.35
     if hfov is None:
         ratio = (192 / 2) * (np.pi / 180) / max(slope, 1e-6)
-        hfov = float(np.degrees(2 * np.arctan(ratio))) if ok and 0.3 < ratio < 3 else 90.0
-    print(f'aligned start {start:.2f}s (approx {approx:.2f}, shift {start-approx:+.2f}), corr {corr:+.2f}, calibrated horizontal FOV {hfov:.1f} deg ({slope:.2f} px/deg at 192 px)', flush=True)
-    cam = Cam(W, H, hfov)
-    t0 = int(start / TICK); t1 = int((start + dur) / TICK)
-    pov = d.pov_ent
-    # candidate enemies: any opposing player within 450 u at some point of the clip (entity track at 4-tick grid)
-    A4 = d.exact_track(pov, t0 - 80, t1 + 80, BLOCK)
-    cands = []
-    for e in d._idx:
-        if e == pov:
+        hfov = float(np.degrees(2 * np.arctan(ratio))) if aligned and 0.3 < ratio < 3 else 90.0
+    print(
+        f'aligned start {start:.2f}s (approx {approx_start:.2f}, shift {start - approx_start:+.2f}), '
+        f'corr {corr:+.2f}, calibrated horizontal FOV {hfov:.1f} deg ({slope:.2f} px/deg at 192 px)',
+        flush=True,
+    )
+    cam = Cam(width, height, hfov)
+    tick0 = int(start / TICK)
+    tick1 = int((start + duration) / TICK)
+    pov = full_demo.pov_ent
+
+    # ---- candidate enemies: any opposing player within 450 u at some point of the clip
+    # (entity track at 4-tick grid)
+    pov_track4 = full_demo.exact_track(pov, tick0 - 80, tick1 + 80, BLOCK)
+    candidates = []
+    for enemy in full_demo._idx:
+        if enemy == pov:
             continue
-        B4 = d.exact_track(e, t0 - 80, t1 + 80, BLOCK)
-        ok2 = np.isfinite(B4['x']) & np.isfinite(A4['x']) & (B4['team'] != A4['team']) & (B4['cls'] == 8)
-        if ok2.any() and (np.hypot(B4['x'] - A4['x'], B4['y'] - A4['y'])[ok2] < 450).any():
-            cands.append(e)
-    print('spy opponents near you in this clip:', len(cands), flush=True)
-    series = build_series(d, t0, t1, pov, cands, value_models()) if cands else {}
-    tracks1 = {e: d.exact_track(e, t0 - 40, t1 + 40, 1) for e in cands}
-    A1 = d.exact_track(pov, t0 - 40, t1 + 40, 1)
-    tcs, yaws = cmd_yaw_series(d)
-    u = d.uc; ut = u['tick'].astype(float); pitch_c = u['pitch']
-    polA = Policy('pov', 0.3); polB = Policy('generic', 0.3); rng = np.random.default_rng(0)
+        enemy_track4 = full_demo.exact_track(enemy, tick0 - 80, tick1 + 80, BLOCK)
+        both_alive_spy = (
+            np.isfinite(enemy_track4['x'])
+            & np.isfinite(pov_track4['x'])
+            & (enemy_track4['team'] != pov_track4['team'])
+            & (enemy_track4['cls'] == 8)
+        )
+        if (
+            both_alive_spy.any()
+            and (
+                np.hypot(enemy_track4['x'] - pov_track4['x'], enemy_track4['y'] - pov_track4['y'])[both_alive_spy] < 450
+            ).any()
+        ):
+            candidates.append(enemy)
+    print('spy opponents near you in this clip:', len(candidates), flush=True)
+    series = build_series(full_demo, tick0, tick1, pov, candidates, value_models()) if candidates else {}
+    enemy_tracks = {enemy: full_demo.exact_track(enemy, tick0 - 40, tick1 + 40, 1) for enemy in candidates}
+    pov_track = full_demo.exact_track(pov, tick0 - 40, tick1 + 40, 1)
+    cmd_times, cmd_yaws = cmd_yaw_series(full_demo)
+    usercmds = full_demo.uc
+    cmd_ticks = usercmds['tick'].astype(float)
+    cmd_pitch = usercmds['pitch']
+    pov_policy = Policy('pov', 0.3)
+    enemy_policy = Policy('generic', 0.3)
+    rng = np.random.default_rng(0)
+
+    # ---- video in -> annotated video out (ffmpeg pipes, raw RGB frames)
     out = out or os.path.join(OUT, os.path.splitext(os.path.basename(clip))[0].replace(' ', '_') + '_coach.mp4')
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', clip, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
-    enc = subprocess.Popen(['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', f'{vfps}', '-i', '-', '-i', clip, '-map', '0:v', '-map', '1:a?',
-                            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', out], stdin=subprocess.PIPE)
-    n = 0; last_pred = {}
-    pred_every = max(1, int(round(vfps * 0.12)))
+    decoder = subprocess.Popen(
+        ['ffmpeg', '-v', 'error', '-i', clip, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE
+    )
+    encoder = subprocess.Popen(
+        ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{width}x{height}',
+         '-r', f'{video_fps}', '-i', '-', '-i', clip, '-map', '0:v', '-map', '1:a?',
+         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', out],
+        stdin=subprocess.PIPE,
+    )  # fmt: skip
+    frame_no = 0
+    last_pred = {}
+    pred_every = max(1, int(round(video_fps * 0.12)))
     while True:
-        buf = dec.stdout.read(W * H * 3)
-        if len(buf) < W * H * 3:
+        frame = decoder.stdout.read(width * height * 3)
+        if len(frame) < width * height * 3:
             break
-        t = start + n / vfps
-        T = t / TICK
-        img = Image.frombuffer('RGB', (W, H), buf, 'raw', 'RGB', 0, 1).copy()
-        dr = ImageDraw.Draw(img, 'RGBA')
+        t = start + frame_no / video_fps
+        now_tick = t / TICK
+        img = Image.frombuffer('RGB', (width, height), frame, 'raw', 'RGB', 0, 1).copy()
+        draw = ImageDraw.Draw(img, 'RGBA')
+
         # camera
-        def a_at(tick, key):
-            i = int(round(tick)) - (t0 - 40)
-            return A1[key][int(np.clip(i, 0, len(A1[key]) - 1))]
-        k = int(np.clip(np.searchsorted(ut, T), 0, len(ut) - 1))
-        cam_yaw = float(np.degrees(np.interp(T * TICK, tcs, yaws)) % 360); cam_pitch = float(pitch_c[k])
-        eye = np.array([a_at(T + 4, 'x'), a_at(T + 4, 'y'), a_at(T + 4, 'z') + EYE])
+        def pov_at(tick, key):
+            index = int(round(tick)) - (tick0 - 40)
+            return pov_track[key][int(np.clip(index, 0, len(pov_track[key]) - 1))]
+
+        cmd_index = int(np.clip(np.searchsorted(cmd_ticks, now_tick), 0, len(cmd_ticks) - 1))
+        cam_yaw = float(np.degrees(np.interp(now_tick * TICK, cmd_times, cmd_yaws)) % 360)
+        cam_pitch = float(cmd_pitch[cmd_index])
+        eye = np.array([pov_at(now_tick + 4, 'x'), pov_at(now_tick + 4, 'y'), pov_at(now_tick + 4, 'z') + EYE])
+
         # nearest candidate (true state)
         best = None
-        for e in cands:
-            i = int(round(T)) - (t0 - 40)
-            tr = tracks1[e]
-            if 0 <= i < len(tr['x']) and np.isfinite(tr['x'][i]) and tr['hp'][i] > 0:
-                rg = float(np.hypot(tr['x'][i] - a_at(T, 'x'), tr['y'][i] - a_at(T, 'y')))
-                if rg < 450 and (best is None or rg < best[0]):
-                    best = (rg, e)
-        if best is not None and ok:
-            rg, e = best
-            tr = tracks1[e]
-            i = int(round(T)) - (t0 - 40)
-            pa = np.array([a_at(T, 'x'), a_at(T, 'y')]); ya = a_at(T, 'yaw')
-            pb_now = np.array([tr['x'][i], tr['y'][i]]); yb_now = tr['yaw'][i]
-            ping = float(a_at(T, 'ping')) if np.isfinite(a_at(T, 'ping')) else 40.0
-            rew = int(round((ping / 1000 + LERP) / TICK))
-            ir = int(np.clip(i - rew, 0, len(tr['x']) - 1)); pb_rew = np.array([tr['x'][ir], tr['y'][ir]])
-            walls = np.full((1, 1, 4), 1e9); walls[..., 2:4] = 1e9 + 1
-            def opening(pa_, ya_, pb_, yb_):
-                h = core.hit_check(pa_[None], np.radians(np.array([ya_])), pb_[None], walls)
-                c1, c2, c3, _ = core.angle_checks(pa_[None], np.radians(np.array([ya_])), pb_[None], np.radians(np.array([yb_])))
-                return bool(h[0] and c1[0] and c2[0] and c3[0])
-            open_true = opening(pa, ya, pb_rew, yb_now)
+        for enemy in candidates:
+            now_index = int(round(now_tick)) - (tick0 - 40)
+            track = enemy_tracks[enemy]
+            if 0 <= now_index < len(track['x']) and np.isfinite(track['x'][now_index]) and track['hp'][now_index] > 0:
+                enemy_range = float(
+                    np.hypot(
+                        track['x'][now_index] - pov_at(now_tick, 'x'),
+                        track['y'][now_index] - pov_at(now_tick, 'y'),
+                    )
+                )
+                if enemy_range < 450 and (best is None or enemy_range < best[0]):
+                    best = (enemy_range, enemy)
+        if best is not None and aligned:
+            enemy_range, enemy = best
+            track = enemy_tracks[enemy]
+            now_index = int(round(now_tick)) - (tick0 - 40)
+            pov_pos = np.array([pov_at(now_tick, 'x'), pov_at(now_tick, 'y')])
+            pov_yaw = pov_at(now_tick, 'yaw')
+            enemy_pos = np.array([track['x'][now_index], track['y'][now_index]])
+            enemy_yaw = track['yaw'][now_index]
+            ping = float(pov_at(now_tick, 'ping')) if np.isfinite(pov_at(now_tick, 'ping')) else 40.0
+            # the server rewinds him by your ping + interpolation delay when you swing
+            rewind = int(round((ping / 1000 + LERP) / TICK))
+            rewound_index = int(np.clip(now_index - rewind, 0, len(track['x']) - 1))
+            enemy_pos_rewound = np.array([track['x'][rewound_index], track['y'][rewound_index]])
+            walls = np.full((1, 1, 4), 1e9)
+            walls[..., 2:4] = 1e9 + 1
+
+            def opening(attacker_pos, attacker_yaw, victim_pos, victim_yaw):
+                hit = core.hit_check(attacker_pos[None], np.radians(np.array([attacker_yaw])), victim_pos[None], walls)
+                check1, check2, check3, _ = core.angle_checks(
+                    attacker_pos[None],
+                    np.radians(np.array([attacker_yaw])),
+                    victim_pos[None],
+                    np.radians(np.array([victim_yaw])),
+                )
+                return bool(hit[0] and check1[0] and check2[0] and check3[0])
+
+            open_true = opening(pov_pos, pov_yaw, enemy_pos_rewound, enemy_yaw)
+
             # displayed opponent (interpolation delay ~0.1 s) and where he really is
-            idp = int(np.clip(i - 7, 0, len(tr['x']) - 1))
-            disp = (tr['x'][idp], tr['y'][idp], tr['z'][idp]); now = (tr['x'][i], tr['y'][i], tr['z'][i])
-            s_disp = cam.project(disp, eye, cam_yaw, cam_pitch); s_now = cam.project(now, eye, cam_yaw, cam_pitch)
-            if s_disp is not None:
-                x, y = s_disp; r = max(8, cam.f * 24 / max(rg, 40))
-                dr.ellipse((x - r, y - r, x + r, y + r), outline=(255, 255, 255, 220), width=3)
-            if s_now is not None:
-                x, y = s_now; r = max(6, cam.f * 18 / max(rg, 40))
-                dr.ellipse((x - r, y - r, x + r, y + r), outline=(255, 120, 0, 230), width=3)
+            shown_index = int(np.clip(now_index - 7, 0, len(track['x']) - 1))
+            shown_pos = (track['x'][shown_index], track['y'][shown_index], track['z'][shown_index])
+            true_pos = (track['x'][now_index], track['y'][now_index], track['z'][now_index])
+            screen_shown = cam.project(shown_pos, eye, cam_yaw, cam_pitch)
+            screen_true = cam.project(true_pos, eye, cam_yaw, cam_pitch)
+            if screen_shown is not None:
+                sx, sy = screen_shown
+                radius = max(8, cam.f * 24 / max(enemy_range, 40))
+                draw.ellipse(
+                    (sx - radius, sy - radius, sx + radius, sy + radius), outline=(255, 255, 255, 220), width=3
+                )
+            if screen_true is not None:
+                sx, sy = screen_true
+                radius = max(6, cam.f * 18 / max(enemy_range, 40))
+                draw.ellipse((sx - radius, sy - radius, sx + radius, sy + radius), outline=(255, 120, 0, 230), width=3)
+
             # prediction (refresh every ~0.12 s)
-            if n % pred_every == 0:
+            if frame_no % pred_every == 0:
                 try:
-                    last_pred[e] = predict_path(d, pov, e, T, polA, polB, rng)
+                    last_pred[enemy] = predict_path(full_demo, pov, enemy, now_tick, pov_policy, enemy_policy, rng)
                 except Exception:
-                    last_pred[e] = None
-            pp = last_pred.get(e)
-            if pp is not None:
-                pts = []
-                for kk in range(len(pp['med'])):
-                    sp = cam.project((pp['med'][kk][0], pp['med'][kk][1], pp['zB'] + 3), eye, cam_yaw, cam_pitch)
-                    if sp is not None:
-                        pts.append(sp)
-                if len(pts) >= 2:
-                    dr.line(pts, fill=(255, 120, 0, 235), width=5)
+                    last_pred[enemy] = None
+            pred = last_pred.get(enemy)
+            if pred is not None:
+                points = []
+                for step in range(len(pred['med'])):
+                    screen_point = cam.project(
+                        (pred['med'][step][0], pred['med'][step][1], pred['zB'] + 3), eye, cam_yaw, cam_pitch
+                    )
+                    if screen_point is not None:
+                        points.append(screen_point)
+                if len(points) >= 2:
+                    draw.line(points, fill=(255, 120, 0, 235), width=5)
                     # arrow head
-                    (x1, y1), (x2, y2) = pts[-2], pts[-1]; ang = np.arctan2(y2 - y1, x2 - x1)
-                    dr.polygon([(x2, y2), (x2 - 18 * np.cos(ang - .4), y2 - 18 * np.sin(ang - .4)), (x2 - 18 * np.cos(ang + .4), y2 - 18 * np.sin(ang + .4))], fill=(255, 120, 0, 235))
+                    (x1, y1), (x2, y2) = points[-2], points[-1]
+                    heading = np.arctan2(y2 - y1, x2 - x1)
+                    draw.polygon(
+                        [
+                            (x2, y2),
+                            (x2 - 18 * np.cos(heading - 0.4), y2 - 18 * np.sin(heading - 0.4)),
+                            (x2 - 18 * np.cos(heading + 0.4), y2 - 18 * np.sin(heading + 0.4)),
+                        ],
+                        fill=(255, 120, 0, 235),
+                    )
                     # fan at the end of the path
-                    fl = cam.project((pp['lo'][-1][0], pp['lo'][-1][1], pp['zB'] + 3), eye, cam_yaw, cam_pitch); fh = cam.project((pp['hi'][-1][0], pp['hi'][-1][1], pp['zB'] + 3), eye, cam_yaw, cam_pitch)
-                    if fl is not None and fh is not None:
-                        dr.line([fl, fh], fill=(255, 120, 0, 150), width=3)
+                    fan_lo = cam.project(
+                        (pred['lo'][-1][0], pred['lo'][-1][1], pred['zB'] + 3), eye, cam_yaw, cam_pitch
+                    )
+                    fan_hi = cam.project(
+                        (pred['hi'][-1][0], pred['hi'][-1][1], pred['zB'] + 3), eye, cam_yaw, cam_pitch
+                    )
+                    if fan_lo is not None and fan_hi is not None:
+                        draw.line([fan_lo, fan_hi], fill=(255, 120, 0, 150), width=3)
+
             # series values
-            sv = series.get(e)
-            VT = VO = risk = mB = None
-            if sv is not None:
-                j = int(np.clip(np.searchsorted(sv['tick'], T), 0, len(sv['tick']) - 1))
-                if abs(sv['tick'][j] - T) < 12:
-                    VT, VO, risk, mB = sv['VT'][j], sv['VO'][j], sv['risk'][j], sv['marginB'][j]
+            values = series.get(enemy)
+            adv_true = adv_seen = risk = back_margin = None
+            if values is not None:
+                j = int(np.clip(np.searchsorted(values['tick'], now_tick), 0, len(values['tick']) - 1))
+                if abs(values['tick'][j] - now_tick) < 12:
+                    adv_true, adv_seen, risk, back_margin = (
+                        values['VT'][j],
+                        values['VO'][j],
+                        values['risk'][j],
+                        values['marginB'][j],
+                    )
+
             # HUD
-            dr.rectangle((20, 20, 560, 250), fill=(0, 0, 0, 150))
-            dr.text((32, 28), f'range {rg:.0f} u   (swing window 40–90)', font=font(24), fill=(255, 255, 255, 255))
-            band = (45 <= rg <= 95)
-            dr.rectangle((32, 62, 32 + 220, 74), fill=(60, 60, 60, 220)); bx0 = 32 + np.clip((rg - 20) / 200, 0, 1) * 220
-            dr.rectangle((32 + (45 - 20) / 200 * 220, 62, 32 + (95 - 20) / 200 * 220, 74), fill=(40, 160, 70, 220)); dr.rectangle((bx0 - 3, 58, bx0 + 3, 78), fill=(255, 255, 255, 255))
-            if VT is not None:
-                for yy, lab, val, col in ((90, 'advantage (true)', VT, (80, 160, 255)), (120, 'advantage (seen)', VO, (150, 200, 255))):
-                    dr.text((32, yy), f'{lab} {100 * val:+.1f}', font=font(20), fill=(255, 255, 255, 255))
-                    cx = 450; w = np.clip(val * 100 / 6, -1, 1) * 90
-                    dr.rectangle((cx - 90, yy + 5, cx + 90, yy + 17), fill=(60, 60, 60, 220)); dr.rectangle((min(cx, cx + w), yy + 5, max(cx, cx + w), yy + 17), fill=col + (230,)); dr.rectangle((cx - 1, yy + 2, cx + 1, yy + 20), fill=(255, 255, 255, 255))
-                dr.text((32, 152), f'risk: P(he stabs you within 1 s) = {100 * risk:.0f}%', font=font(20), fill=(255, 130, 130, 255) if risk > 0.08 else (255, 255, 255, 255))
-            dr.text((32, 182), 'STRIKE RULE: ', font=font(22), fill=(255, 255, 255, 255))
-            dr.text((200, 182), 'OPENING NOW' if open_true else 'closed', font=font(22), fill=(80, 255, 120, 255) if open_true else (180, 180, 180, 255))
-            if mB is not None and mB > 0 and rg < 130:
-                dr.text((32, 212), 'YOUR BACK IS OPEN TO HIM', font=font(24), fill=(255, 90, 60, 255))
+            draw.rectangle((20, 20, 560, 250), fill=(0, 0, 0, 150))
+            draw.text(
+                (32, 28), f'range {enemy_range:.0f} u   (swing window 40–90)', font=font(24), fill=(255, 255, 255, 255)
+            )
+            in_band = 45 <= enemy_range <= 95
+            draw.rectangle((32, 62, 32 + 220, 74), fill=(60, 60, 60, 220))
+            range_x = 32 + np.clip((enemy_range - 20) / 200, 0, 1) * 220
+            draw.rectangle((32 + (45 - 20) / 200 * 220, 62, 32 + (95 - 20) / 200 * 220, 74), fill=(40, 160, 70, 220))
+            draw.rectangle((range_x - 3, 58, range_x + 3, 78), fill=(255, 255, 255, 255))
+            if adv_true is not None:
+                for bar_y, label, value, colour in (
+                    (90, 'advantage (true)', adv_true, (80, 160, 255)),
+                    (120, 'advantage (seen)', adv_seen, (150, 200, 255)),
+                ):
+                    draw.text((32, bar_y), f'{label} {100 * value:+.1f}', font=font(20), fill=(255, 255, 255, 255))
+                    cx = 450
+                    bar_w = np.clip(value * 100 / 6, -1, 1) * 90
+                    draw.rectangle((cx - 90, bar_y + 5, cx + 90, bar_y + 17), fill=(60, 60, 60, 220))
+                    draw.rectangle(
+                        (min(cx, cx + bar_w), bar_y + 5, max(cx, cx + bar_w), bar_y + 17), fill=colour + (230,)
+                    )
+                    draw.rectangle((cx - 1, bar_y + 2, cx + 1, bar_y + 20), fill=(255, 255, 255, 255))
+                draw.text(
+                    (32, 152),
+                    f'risk: P(he stabs you within 1 s) = {100 * risk:.0f}%',
+                    font=font(20),
+                    fill=(255, 130, 130, 255) if risk > 0.08 else (255, 255, 255, 255),
+                )
+            draw.text((32, 182), 'STRIKE RULE: ', font=font(22), fill=(255, 255, 255, 255))
+            draw.text(
+                (200, 182),
+                'OPENING NOW' if open_true else 'closed',
+                font=font(22),
+                fill=(80, 255, 120, 255) if open_true else (180, 180, 180, 255),
+            )
+            if back_margin is not None and back_margin > 0 and enemy_range < 130:
+                draw.text((32, 212), 'YOUR BACK IS OPEN TO HIM', font=font(24), fill=(255, 90, 60, 255))
             if open_true:
-                dr.rectangle((0, 0, W - 1, H - 1), outline=(80, 255, 120, 200), width=8)
+                draw.rectangle((0, 0, width - 1, height - 1), outline=(80, 255, 120, 200), width=8)
+
             # radar
-            R = 130; cx, cy = 170, H - 180; sc = R / 300.0
-            dr.ellipse((cx - R, cy - R, cx + R, cy + R), fill=(15, 15, 15, 170))
+            radar_r = 130
+            cx, cy = 170, height - 180
+            scale = radar_r / 300.0
+            draw.ellipse((cx - radar_r, cy - radar_r, cx + radar_r, cy + radar_r), fill=(15, 15, 15, 170))
             rot = np.pi / 2 - np.radians(cam_yaw)
-            rel = pb_now - pa; rel = np.array([rel[0] * np.cos(rot) - rel[1] * np.sin(rot), rel[0] * np.sin(rot) + rel[1] * np.cos(rot)])
-            px_, py_ = cx + rel[0] * sc, cy - rel[1] * sc
-            yb_r = np.radians(yb_now) + rot
-            pts = [(px_, py_)] + [(px_ + 120 * np.cos(q), py_ - 120 * np.sin(q)) for q in np.linspace(yb_r + np.pi / 2, yb_r + 3 * np.pi / 2, 20)]
-            dr.polygon(pts, fill=(0, 170, 0, 80))
-            r90 = 90 * sc; dr.ellipse((cx - r90, cy - r90, cx + r90, cy + r90), outline=(255, 200, 0, 255), width=2)
-            dr.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(255, 255, 255, 255)); dr.line((cx, cy, cx, cy - 40), fill=(255, 255, 255, 255), width=3)
-            dr.ellipse((px_ - 7, py_ - 7, px_ + 7, py_ + 7), fill=(255, 80, 60, 255)); dr.line((px_, py_, px_ + 34 * np.cos(yb_r), py_ - 34 * np.sin(yb_r)), fill=(255, 80, 60, 255), width=4)
-            if pp is not None:
+            rel = enemy_pos - pov_pos
+            rel = np.array([rel[0] * np.cos(rot) - rel[1] * np.sin(rot), rel[0] * np.sin(rot) + rel[1] * np.cos(rot)])
+            enemy_x, enemy_y = cx + rel[0] * scale, cy - rel[1] * scale
+            enemy_heading = np.radians(enemy_yaw) + rot
+            # his back half-plane
+            points = [(enemy_x, enemy_y)] + [
+                (enemy_x + 120 * np.cos(angle), enemy_y - 120 * np.sin(angle))
+                for angle in np.linspace(enemy_heading + np.pi / 2, enemy_heading + 3 * np.pi / 2, 20)
+            ]
+            draw.polygon(points, fill=(0, 170, 0, 80))
+            swing_r = 90 * scale
+            draw.ellipse((cx - swing_r, cy - swing_r, cx + swing_r, cy + swing_r), outline=(255, 200, 0, 255), width=2)
+            draw.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(255, 255, 255, 255))
+            draw.line((cx, cy, cx, cy - 40), fill=(255, 255, 255, 255), width=3)
+            draw.ellipse((enemy_x - 7, enemy_y - 7, enemy_x + 7, enemy_y + 7), fill=(255, 80, 60, 255))
+            draw.line(
+                (enemy_x, enemy_y, enemy_x + 34 * np.cos(enemy_heading), enemy_y - 34 * np.sin(enemy_heading)),
+                fill=(255, 80, 60, 255),
+                width=4,
+            )
+            if pred is not None:
                 path_pts = []
-                for kk in range(len(pp['med'])):
-                    r_ = pp['med'][kk] - pa; r_ = np.array([r_[0] * np.cos(rot) - r_[1] * np.sin(rot), r_[0] * np.sin(rot) + r_[1] * np.cos(rot)]); path_pts.append((cx + r_[0] * sc, cy - r_[1] * sc))
+                for step in range(len(pred['med'])):
+                    offset = pred['med'][step] - pov_pos
+                    offset = np.array(
+                        [
+                            offset[0] * np.cos(rot) - offset[1] * np.sin(rot),
+                            offset[0] * np.sin(rot) + offset[1] * np.cos(rot),
+                        ]
+                    )
+                    path_pts.append((cx + offset[0] * scale, cy - offset[1] * scale))
                 if len(path_pts) > 1:
-                    dr.line(path_pts, fill=(255, 140, 0, 240), width=3)
-            dr.text((cx - R, cy + R + 4), 'radar: you (white, view up) · him (red) · green = his back half-plane · orange = predicted path', font=font(14), fill=(220, 220, 220, 255))
-        dr.text((32, H - 34), f'demo t={t:6.2f}s  {"aligned" if ok else "LOW-CONFIDENCE ALIGNMENT: overlay hidden"}  ·  FOV {hfov:.0f}°  ·  white ring = where your screen shows him, orange ring = where he is now', font=font(18), fill=(210, 210, 210, 255))
-        enc.stdin.write(img.tobytes()); n += 1
-    dec.stdout.close(); enc.stdin.close(); enc.wait(); dec.wait()
+                    draw.line(path_pts, fill=(255, 140, 0, 240), width=3)
+            draw.text(
+                (cx - radar_r, cy + radar_r + 4),
+                'radar: you (white, view up) · him (red) · green = his back half-plane · orange = predicted path',
+                font=font(14),
+                fill=(220, 220, 220, 255),
+            )
+        draw.text(
+            (32, height - 34),
+            f'demo t={t:6.2f}s  {"aligned" if aligned else "LOW-CONFIDENCE ALIGNMENT: overlay hidden"}  ·  '
+            f'FOV {hfov:.0f}°  ·  white ring = where your screen shows him, orange ring = where he is now',
+            font=font(18),
+            fill=(210, 210, 210, 255),
+        )
+        encoder.stdin.write(img.tobytes())
+        frame_no += 1
+    decoder.stdout.close()
+    encoder.stdin.close()
+    encoder.wait()
+    decoder.wait()
     return out

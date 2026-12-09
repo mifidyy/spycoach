@@ -29,3 +29,9 @@ spycoach = ["app/*.html", "app/*.js", "app/*.css", "app/*.json", "app/jslib/*.js
 
 [tool.pytest.ini_options]
 testpaths = ["spycoach/app", "tools"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.format]
+quote-style = "preserve"

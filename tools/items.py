@@ -1,5 +1,8 @@
-"""items_game.txt (the game's item schema, read-only): item definition index -> world model of the weapon, with prefab inheritance.
-model(defindex, cls) -> 'models/weapons/c_models/c_xxx/c_xxx.mdl' or None. Class names as in the schema ('scout', 'demoman', ...)."""
+"""items_game.txt (the game's item schema, read-only): item definition index -> world model of the weapon, with prefab
+inheritance.
+model(defindex, cls) -> 'models/weapons/c_models/c_xxx/c_xxx.mdl' or None. Class names as in the schema ('scout',
+'demoman', ...)."""
+
 import os, re
 from functools import lru_cache
 from tools.vpk import TF
@@ -17,15 +20,19 @@ def parse_kv(text):
             d = {}
             if key is not None and key not in cur:
                 cur[key] = d
-            stack.append(cur); cur = d; key = None
+            stack.append(cur)
+            cur = d
+            key = None
         elif cb:
-            cur = stack.pop() if stack else cur; key = None
+            cur = stack.pop() if stack else cur
+            key = None
         elif s is not None or bare is not None:
             t = s if s is not None else bare
             if key is None:
                 key = t
             else:
-                cur.setdefault(key, t); key = None
+                cur.setdefault(key, t)
+                key = None
     return cur
 
 

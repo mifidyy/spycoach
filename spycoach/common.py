@@ -12,10 +12,10 @@ def find_dem(arg):
     if os.path.exists(arg) and arg.endswith('.dem'):
         return os.path.splitext(os.path.basename(arg))[0], os.path.abspath(arg)
     stem = os.path.splitext(os.path.basename(arg))[0]
-    for g in SOURCES:
-        p = os.path.join(os.path.dirname(g), stem + '.dem')
-        if os.path.exists(p):
-            return stem, p
+    for pattern in SOURCES:
+        path = os.path.join(os.path.dirname(pattern), stem + '.dem')
+        if os.path.exists(path):
+            return stem, path
     raise SystemExit(f'cannot find demo {arg!r} (give a .dem path or a stem found in the usual demo folders)')
 
 
@@ -27,9 +27,9 @@ def ensure_dump(arg):
         if not os.path.exists(SPYDUMP):
             raise SystemExit('parser not built: cd demo/parser_rs && cargo build --release')
         os.makedirs(out, exist_ok=True)
-        r = subprocess.run([SPYDUMP, path, out, '--bin'], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise SystemExit('parser failed: ' + r.stderr[-300:])
+        parsed = subprocess.run([SPYDUMP, path, out, '--bin'], capture_output=True, text=True)
+        if parsed.returncode != 0:
+            raise SystemExit('parser failed: ' + parsed.stderr[-300:])
     return stem
 
 

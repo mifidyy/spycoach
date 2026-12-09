@@ -2,11 +2,19 @@
 
 The game servers write into one small memory folder. They only write the live state while `want` is fresh,
 so nothing is spent when nobody is watching."""
-import glob, json, os, re, threading, time
+
+import glob
+import json
+import os
+import re
+import threading
+import time
 
 LIVE = os.environ.get('SPYBOT_LIVE', '/run/spybot')
-PUBLIC = os.environ.get('SPYBOT_PUBLIC', '')      # 'relay' = the servers know their own address, else host; empty = not announced
-FASTDL = os.environ.get('SPYBOT_FASTDL', '')      # folder with maps/tr_spy_claude*.bsp.bz2 for the game servers' downloads
+# 'relay' = the servers know their own address, else host; empty = not announced
+PUBLIC = os.environ.get('SPYBOT_PUBLIC', '')
+# folder with maps/tr_spy_claude*.bsp.bz2 for the game servers' downloads
+FASTDL = os.environ.get('SPYBOT_FASTDL', '')
 MAX_VIEWERS = 30
 MAX_SECONDS = 600
 viewers = 0
@@ -19,8 +27,14 @@ def servers():
         try:
             people, at, mode, address = open(f).read().split()
             if time.time() - int(at) < 30:
-                out.append(dict(port=int(re.findall(r'(\d+)\.txt$', f)[0]), people=int(people), mode=int(mode),
-                                address=address if PUBLIC and address != '-' else None))
+                out.append(
+                    dict(
+                        port=int(re.findall(r'(\d+)\.txt$', f)[0]),
+                        people=int(people),
+                        mode=int(mode),
+                        address=address if PUBLIC and address != '-' else None,
+                    )
+                )
         except (OSError, ValueError, IndexError):
             continue
     return out
@@ -49,7 +63,8 @@ def download(handler, name):
     handler.send_response(200)
     handler.send_header('Content-Type', 'application/x-bzip2')
     handler.send_header('Content-Length', str(os.path.getsize(f)))
-    handler.send_header('Cache-Control', 'public, max-age=86400')      # Cloudflare keeps it, the home line does not carry it
+    # Cloudflare keeps it, the home line does not carry it
+    handler.send_header('Cache-Control', 'public, max-age=86400')
     handler.end_headers()
     with open(f, 'rb') as src:
         while chunk := src.read(1 << 16):
@@ -76,22 +91,27 @@ def stream(handler, port):
         while time.time() - start < MAX_SECONDS:
             now = time.time()
             if now - asked > 2:
-                want(); asked = now
+                want()
+                asked = now
             text = None
             try:
                 stamp = os.stat(path).st_mtime_ns
                 if stamp != seen and now - stamp / 1e9 < 5:
                     text = open(path).read()
-                    if not text.endswith('}\n'):      # caught it half written
+                    if not text.endswith('}\n'):  # caught it half written
                         text = None
                     else:
                         seen = stamp
             except OSError:
                 pass
             if text:
-                handler.wfile.write(b'data: ' + text.strip().encode() + b'\n\n'); handler.wfile.flush(); spoke = now
+                handler.wfile.write(b'data: ' + text.strip().encode() + b'\n\n')
+                handler.wfile.flush()
+                spoke = now
             elif now - spoke > 3:
-                handler.wfile.write(b'event: idle\ndata: {}\n\n'); handler.wfile.flush(); spoke = now
+                handler.wfile.write(b'event: idle\ndata: {}\n\n')
+                handler.wfile.flush()
+                spoke = now
             time.sleep(0.1)
     except (BrokenPipeError, ConnectionResetError, TimeoutError):
         pass

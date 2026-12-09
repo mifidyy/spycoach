@@ -3,6 +3,7 @@
 Run extract alongside the tracks and review database, then fit on a machine
 with scikit-learn. Reviewer identities, sessions and notes stay in SQLite.
 """
+
 import argparse
 import hashlib
 import json
@@ -50,18 +51,37 @@ def features(pt, a, b, start, end):
         dz = clip.A['z'][seen]
         crowded |= ((dx * dx + dy * dy < 300**2) & (abs(dz[:, others] - dz[:, col, None]) < 150)).any(axis=1)
     fight = [
-        float(x) for x in (
-            *np.quantile(d, [0.1, 0.5, 0.9]), np.median(abs(p['dz'][seen])),
-            see_b.mean(), see_a.mean(), (see_b & see_a).mean(),
-            (near & see_b & see_a).mean(), crowded.mean(),
+        float(x)
+        for x in (
+            *np.quantile(d, [0.1, 0.5, 0.9]),
+            np.median(abs(p['dz'][seen])),
+            see_b.mean(),
+            see_a.mean(),
+            (see_b & see_a).mean(),
+            (near & see_b & see_a).mean(),
+            crowded.mean(),
         )
     ]
     m = movement.motion(clip, b, a)
     visible = np.flatnonzero(seen)
     f = movement.window_feats(m, int(visible[0]), int(visible[-1]) + 1)
     level = [f['with_'] / seen.sum(), f['around'] / seen.sum()]
-    level += [float(f[k]) for k in ('lat', 'b_lat', 'side', 'still', 'rev_own', 'passed',
-                                    'out_opp', 'out_early', 'dgrow', 'turn', 'front')]
+    level += [
+        float(f[k])
+        for k in (
+            'lat',
+            'b_lat',
+            'side',
+            'still',
+            'rev_own',
+            'passed',
+            'out_opp',
+            'out_early',
+            'dgrow',
+            'turn',
+            'front',
+        )
+    ]
     return {'fight': fight, 'level_1_vs_4': level}
 
 
@@ -70,13 +90,20 @@ def extract(db_path):
     with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)) as db:
         db.row_factory = sqlite3.Row
         has_reveals = db.execute("SELECT 1 FROM sqlite_master WHERE name='review_reveals'").fetchone()
-        exposed = ("EXISTS(SELECT 1 FROM review_reveals r WHERE r.who=v.who AND r.key=v.key AND r.at<v.at)"
-                   if has_reveals else "0")
-        votes = db.execute(f'''
+        exposed = (
+            "EXISTS(SELECT 1 FROM review_reveals r WHERE r.who=v.who AND r.key=v.key AND r.at<v.at)"
+            if has_reveals
+            else "0"
+        )
+        votes = db.execute(
+            f'''
             SELECT c.*, v.answer, CASE WHEN u.id LIKE 'guest-%' THEN 'guest' ELSE u.role END role, {exposed} exposed
             FROM clips c JOIN votes v USING(key) JOIN users u ON u.id=v.who
             WHERE 1=1
-        ''' + NOT_TRASHED + ' ORDER BY stem,s,key').fetchall()
+        '''
+            + NOT_TRASHED
+            + ' ORDER BY stem,s,key'
+        ).fetchall()
     by_clip = defaultdict(list)
     for v in votes:
         by_clip[v['key']].append(v)
@@ -102,8 +129,11 @@ def extract(db_path):
         if blocked(pt.meta['map']):
             stats['blocked_map'] += len(groups)
             continue
-        legacy = [dict(f, why={k: v for k, v in f.get('why', {}).items() if k not in ('retreat_links', 'exchange')})
-                  for f in rules if not f.get('why', {}).get('retreat_only')]
+        legacy = [
+            dict(f, why={k: v for k, v in f.get('why', {}).items() if k not in ('retreat_links', 'exchange')})
+            for f in rules
+            if not f.get('why', {}).get('retreat_only')
+        ]
         for group in groups:
             c = group[0]
             a, b, start = (c[k] for k in ('a', 'b', 's'))
@@ -122,11 +152,25 @@ def extract(db_path):
             read = prediction(rules, a, b, start, end, pt.block_s)
             old = prediction(legacy, a, b, start, end, pt.block_s)
             expert = Counter(v['answer'] for v in group if v['role'] == 'expert' and not v['exposed'])
-            rows.append(dict(key=c['key'], demo=stem, subject=subject, opponent=opponent, pair=sorted((a, b)),
-                             start=start, end=c['e'] + 1, source=c['source'], features=evidence, expert=expert,
-                             baseline={'fight': int(read['fight']), 'level_1_vs_4': FAMILY.get(read['level'], -1)},
-                             subtype_41=dict(rules=int(read['level'] == '4.1'), legacy=int(old['level'] == '4.1'))))
-    return dict(version=VERSION, votes=len(votes), reviewed_clips=len(by_clip), answers=counts, excluded=stats, rows=rows)
+            rows.append(
+                dict(
+                    key=c['key'],
+                    demo=stem,
+                    subject=subject,
+                    opponent=opponent,
+                    pair=sorted((a, b)),
+                    start=start,
+                    end=c['e'] + 1,
+                    source=c['source'],
+                    features=evidence,
+                    expert=expert,
+                    baseline={'fight': int(read['fight']), 'level_1_vs_4': FAMILY.get(read['level'], -1)},
+                    subtype_41=dict(rules=int(read['level'] == '4.1'), legacy=int(old['level'] == '4.1')),
+                )
+            )
+    return dict(
+        version=VERSION, votes=len(votes), reviewed_clips=len(by_clip), answers=counts, excluded=stats, rows=rows
+    )
 
 
 def examples(rows, task):
@@ -148,9 +192,14 @@ def examples(rows, task):
                     disputed += 1
                 elif labels and -1 not in labels:
                     target = labels.pop()
-                    best = max(batch, key=lambda r: (
-                        sum(n for answer, n in r['expert'].items() if mapping.get(answer) == target),
-                        -r['start'], r['key']))
+                    best = max(
+                        batch,
+                        key=lambda r: (
+                            sum(n for answer, n in r['expert'].items() if mapping.get(answer) == target),
+                            -r['start'],
+                            r['key'],
+                        ),
+                    )
                     kept.append(dict(best, target=target))
                 batch = []
             if row is not None:
@@ -167,8 +216,7 @@ def fold(demo, salt, n):
 def split(rows, is_test):
     test = [r for r in rows if is_test(r['demo'])]
     subjects = {r['subject'] for r in test}
-    train = [r for r in rows if not is_test(r['demo']) and
-             not subjects.intersection((r['subject'], r['opponent']))]
+    train = [r for r in rows if not is_test(r['demo']) and not subjects.intersection((r['subject'], r['opponent']))]
     return train, test
 
 
@@ -181,12 +229,19 @@ def score(y, pred):
     correct = pred == y
     tp, tn = int(sum(correct & (y == 1))), int(sum(correct & (y == 0)))
     positives = int(sum(pred == 1))
-    return dict(n=len(y), positive=int(counts[1]), negative=int(counts[0]),
-                tp=tp, tn=tn, fp=positives - tp, fn=int(counts[1]) - tp,
-                coverage=float(np.mean(pred >= 0)) if len(y) else None,
-                precision=tp / positives if positives else None,
-                recall=tp / counts[1] if counts[1] else None,
-                balanced_accuracy=float((tp / counts[1] + tn / counts[0]) / 2) if counts.all() else None)
+    return dict(
+        n=len(y),
+        positive=int(counts[1]),
+        negative=int(counts[0]),
+        tp=tp,
+        tn=tn,
+        fp=positives - tp,
+        fn=int(counts[1]) - tp,
+        coverage=float(np.mean(pred >= 0)) if len(y) else None,
+        precision=tp / positives if positives else None,
+        recall=tp / counts[1] if counts[1] else None,
+        balanced_accuracy=float((tp / counts[1] + tn / counts[0]) / 2) if counts.all() else None,
+    )
 
 
 def improvement_interval(test, y, pred, baseline):
@@ -201,7 +256,7 @@ def improvement_interval(test, y, pred, baseline):
         if len(set(y[ix])) == 2:
             delta = (pred[ix] == y[ix]).astype(int) - (baseline[ix] == y[ix])
             differences.append((delta[y[ix] == 0].mean() + delta[y[ix] == 1].mean()) / 2)
-    return np.quantile(differences, [.025, .975]).tolist() if differences else None
+    return np.quantile(differences, [0.025, 0.975]).tolist() if differences else None
 
 
 def fit(snapshot):
@@ -234,17 +289,23 @@ def fit(snapshot):
         X, y = arrays(train, task)
         Xt, yt = arrays(test, task)
         report['tasks'][task] = result = dict(
-            examples=len(rows), conflicts=disputed, train=Counter(y.tolist()), test=Counter(yt.tolist()),
-            test_demos=len({r['demo'] for r in test}), test_subjects=len({r['subject'] for r in test}),
-            purged=len(rows) - len(train) - len(test))
+            examples=len(rows),
+            conflicts=disputed,
+            train=Counter(y.tolist()),
+            test=Counter(yt.tolist()),
+            test_demos=len({r['demo'] for r in test}),
+            test_subjects=len({r['subject'] for r in test}),
+            purged=len(rows) - len(train) - len(test),
+        )
         support = np.bincount(y, minlength=2).min()
         if support < 2:
             result['status'] = 'insufficient_training_labels'
             continue
         candidates = {
             'logistic': make_pipeline(StandardScaler(), LogisticRegression(C=0.3, class_weight='balanced')),
-            'shallow_forest': RandomForestClassifier(n_estimators=150, max_depth=3, min_samples_leaf=6,
-                                                      class_weight='balanced', random_state=0),
+            'shallow_forest': RandomForestClassifier(
+                n_estimators=150, max_depth=3, min_samples_leaf=6, class_weight='balanced', random_state=0
+            ),
         }
         cv = defaultdict(list)
         # With very few labels per class, fit a regularized baseline directly.
@@ -261,14 +322,16 @@ def fit(snapshot):
         chosen = max(cv_mean, key=cv_mean.get) if cv_mean else 'logistic'
         model = candidates[chosen].fit(X, y)
         models[task] = model
-        result.update(status='trained' if support >= 15 else 'exploratory',
-                      model=chosen, cv_balanced_accuracy=cv_mean)
+        result.update(status='trained' if support >= 15 else 'exploratory', model=chosen, cv_balanced_accuracy=cv_mean)
         if not len(test):
             continue
         pred = model.predict(Xt)
         baseline = np.array([r['baseline'][task] for r in test])
-        result['held_out'] = dict(candidate=score(yt, pred), rules=score(yt, baseline),
-                                  delta_balanced_accuracy_ci95=improvement_interval(test, yt, pred, baseline))
+        result['held_out'] = dict(
+            candidate=score(yt, pred),
+            rules=score(yt, baseline),
+            delta_balanced_accuracy_ci95=improvement_interval(test, yt, pred, baseline),
+        )
         result['by_source'] = {}
         for source in sorted({r['source'] for r in test}):
             ix = np.array([r['source'] == source for r in test])
